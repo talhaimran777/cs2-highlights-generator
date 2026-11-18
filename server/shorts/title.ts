@@ -145,6 +145,8 @@ export const MIN_WORD_SPACING = 0.5;
 export const MAX_WORD_SPACING = 4;
 
 export interface TitleStyle {
+  /** (a subtitle) kept just under the title, see placeSubtitle */
+  underTitle?: boolean;
   preset: string;
   sizePct: number;
   positionPct: number;
@@ -387,14 +389,49 @@ export const ABOVE_GAMEPLAY_GAP = 0.012;
  * the camera's size or the title's lines, and never over the crosshair. A
  * title too tall for that stops at the safe top. Otherwise as set.
  */
-export function placeTitle<T extends TitleStyle>(text: string, style: T, frame: { width: number; height: number }, font: TitleFont, seam: number): T {
+export function placeTitle<T extends TitleStyle>(text: string, style: T, frame: { width: number; height: number }, font: TitleFont, seam: number, below = 0): T {
   if (!style.aboveGameplay) return style;
   const lines = wrapTitle(text, style, frame, font);
   if (!lines.length) return style;
   // where its boxes are with its top at the frame's top
   const at0 = titleBoxes(lines, { ...style, positionPct: 0 }, frame, font);
   const last = at0[at0.length - 1];
-  const top = Math.max(frame.height * SAFE_TOP - at0[0].y, frame.height * (seam - ABOVE_GAMEPLAY_GAP) - (last.y + last.h));
+  // `below` px are kept free under it (a subtitle kept under it), so the two sit above the gameplay together
+  const top = Math.max(frame.height * SAFE_TOP - at0[0].y, frame.height * (seam - ABOVE_GAMEPLAY_GAP) - below - (last.y + last.h));
+  return { ...style, positionPct: Math.round((top / frame.height) * 1000) / 10 };
+}
+
+/** How far down the frame a title is drawn (px): its first box's top to its last box's bottom; null with no text. */
+export function titleExtent(text: string, style: TitleStyle, frame: { width: number; height: number }, font: TitleFont): { top: number; bottom: number } | null {
+  const boxes = titleBoxes(wrapTitle(text, style, frame, font), style, frame, font);
+  if (!boxes.length) return null;
+  const last = boxes[boxes.length - 1];
+  return { top: boxes[0].y, bottom: last.y + last.h };
+}
+
+/** the gap between the title and a subtitle kept under it, as a share of the frame height */
+export const UNDER_TITLE_GAP = 0.01;
+
+/** How much room (px) a subtitle kept under the title takes below it (its height and the gap); 0 when it isn't kept there or has no text. */
+export function subtitleRoom(text: string, style: TitleStyle, frame: { width: number; height: number }, font: TitleFont): number {
+  if (!style.underTitle) return 0;
+  const e = titleExtent(text, { ...style, positionPct: 0 }, frame, font);
+  return e ? e.bottom - e.top + frame.height * UNDER_TITLE_GAP : 0;
+}
+
+/**
+ * The subtitle's style as drawn. Kept under the title, its first line's top
+ * sits just below the title's last line (`titleBottom`, px), wherever the
+ * title is and however many lines it has. With no title there, or placed by
+ * hand: as set.
+ */
+export function placeSubtitle<T extends TitleStyle>(text: string, style: T & { underTitle?: boolean }, frame: { width: number; height: number }, font: TitleFont, titleBottom: number | null): T {
+  if (!style.underTitle || titleBottom === null) return style;
+  const lines = wrapTitle(text, style, frame, font);
+  if (!lines.length) return style;
+  // where its first box is with its top at the frame's top
+  const first = titleBoxes(lines, { ...style, positionPct: 0 }, frame, font)[0];
+  const top = titleBottom + frame.height * UNDER_TITLE_GAP - first.y;
   return { ...style, positionPct: Math.round((top / frame.height) * 1000) / 10 };
 }
 

@@ -160,6 +160,8 @@ export const api = {
   writeShortTitles: (id: string, sid: string, direction: string) => req<Job>('POST', `/api/projects/${id}/shorts/${sid}/titles`, { direction }),
   /** the round's short (made on first use) */
   createShort: (id: string, round: number) => req<ShortView>('POST', `/api/projects/${id}/shorts`, { round }),
+  /** a short of just this piece of the reel (`range`: its recording seconds), or the one already made of it */
+  createPieceShort: (id: string, round: number, range: [number, number]) => req<ShortView>('POST', `/api/projects/${id}/shorts`, { round, range }),
   short: (id: string, sid: string) => req<ShortView>('GET', `/api/projects/${id}/shorts/${sid}`),
   patchShort: (
     id: string,
@@ -174,6 +176,8 @@ export const api = {
       loop?: Partial<Settings['shortLoop']>;
       title?: string;
       titleStyle?: Partial<Settings['shortTitle']>;
+      subtitle?: string;
+      subtitleStyle?: Partial<Settings['shortSubtitle']>;
     },
   ) =>
     req<ShortView>('PATCH', `/api/projects/${id}/shorts/${sid}`, body),

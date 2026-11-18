@@ -309,6 +309,9 @@ input[type='checkbox'] { accent-color: var(--accent); width: 16px; height: 16px;
 .short-title:hover { outline-color: rgba(255, 255, 255, 0.6); }
 .short-settings .short-title-input { width: 100%; resize: vertical; font-family: inherit; }
 .short-title-box { position: absolute; z-index: 4; pointer-events: none; }
+/* a title laid out at the export's size, shrunk to the preview (see TitleText); only its text takes the mouse */
+.title-layer { position: absolute; left: 0; top: 0; z-index: 4; transform-origin: 0 0; pointer-events: none; }
+.title-layer .short-title { pointer-events: auto; outline-width: 3px; }
 .title-emphasis { gap: 8px; }
 .title-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
 .title-preset { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 5px; padding: 5px 5px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; font-family: inherit; color: inherit; }
@@ -348,3 +351,8 @@ input[type='checkbox'] { accent-color: var(--accent); width: 16px; height: 16px;
 .teaser-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 8px; border-radius: 6px; background: var(--panel); }
 .teaser-list li.best { box-shadow: 0 0 0 1px var(--accent) inset; }
 .teaser-test video { display: block; width: 100%; max-height: 50vh; background: #000; border-radius: 8px; }
+
+/* a piece's right-click menu in the timeline editor */
+.tl-menu { position: fixed; z-index: 50; min-width: 160px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
+.tl-menu button { display: block; width: 100%; padding: 6px 10px; text-align: left; font: inherit; font-size: 13px; color: var(--text); background: none; border: 0; border-radius: 5px; cursor: pointer; }
+.tl-menu button:hover, .tl-menu button:focus-visible { background: var(--panel-2); outline: none; }

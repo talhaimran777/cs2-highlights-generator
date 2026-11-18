@@ -8,7 +8,7 @@ import {
   BUMPER_CACHE, loadSettings, peaksFile, reelCaptions, renderProject, saveProject, saveSettings, setPlayer, syncAnchors, transcribeProject, type Project,
   analyzeClips, buildClipMoments, clipsMode, clipsPeaks, createClipsProject, readsKillfeed, sourceAt,
   titlesPossible, writeTitles, writeShortTitles, projectTeaser, openingPath,
-  baseShortClips, createDirectShort, createShort, defaultShortPath, feedImagesDir, findShort, renderShort, shortClipsFor, shortFeedImages, shortKills, shortLoopOrder, shortRounds,
+  shortBaseClips, shortKillsFor, createPieceShort, recordingOnly, createDirectShort, createShort, defaultShortPath, feedImagesDir, findShort, renderShort, shortClipsFor, shortFeedImages, shortKills, shortLoopOrder, shortRounds,
 } from './project.ts';
 import { fitLayout, shortFrame } from './shorts/layout.ts';
 import { readerAvailable } from './clips/read.ts';
@@ -351,7 +351,7 @@ app.patch<{
     p.settings = { ...p.settings, ...settings, steamId: p.settings.steamId };
     // steamId and voice tracks belong to this match; the rest are defaults for the next one
     // (a short's layout and captions are saved by the short, so this project's older copy never overwrites them)
-    const { steamId: _, voiceTracks: __, shortLayout: ___, shortCaptions: ____, shortKillfeed: _____, shortOverlay: ______, shortLoop: _______, shortTitle: ________, ...shared } = p.settings;
+    const { steamId: _, voiceTracks: __, shortLayout: ___, shortCaptions: ____, shortKillfeed: _____, shortOverlay: ______, shortLoop: _______, shortTitle: ________, shortSubtitle: _________, ...shared } = p.settings;
     saveSettings({ ...loadSettings(), ...shared });
     if (redetectSpeech) {
       // new voice tracks, new speech: drop lines transcribed from the old tracks (keep hand edits)
@@ -442,9 +442,9 @@ function shortView(p: Project, s: Short) {
   return {
     // its layout as it renders (an older one gets the bottom band)
     short: { ...s, layout: fitLayout(s.layout, p.video) },
-    baseClips: baseShortClips(p, s.round),
+    baseClips: shortBaseClips(p, s),
     clips,
-    kills: shortKills(p, s.round),
+    kills: shortKillsFor(p, s),
     duration: totalDuration(clips),
     // where a looping short is cut (recording seconds): it opens there, on the reaction, and ends right before it
     loopCut: shortLoopOrder(p, s, clips)?.[0].start ?? null,
@@ -465,7 +465,7 @@ function shortView(p: Project, s: Short) {
     direct: !!p.direct,
     readJob: p.direct && readsKillfeed(p) ? latestJob(p.id, 'analyze') : null,
     // the kill feed is read (CS2): a demo, or clips read by Claude; off, it's any game (no kill feed, no titles)
-    killfeed: !clipsMode(p) || readsKillfeed(p),
+    killfeed: clipsMode(p) ? readsKillfeed(p) : !recordingOnly(p),
     defaultSocialPath: defaultShortPath(p, s, true),
     titlesJob: latestJob(p.id, `short-titles:${s.id}`),
     titlesAvailable: titlesAvailable(),
@@ -474,9 +474,14 @@ function shortView(p: Project, s: Short) {
   };
 }
 
-app.post<{ Params: { id: string }; Body: { round: number } }>('/api/projects/:id/shorts', async (req) => {
+// { round }: the round's short; { round, range }: a short of just that piece of the reel (the editor's right-click)
+app.post<{ Params: { id: string }; Body: { round: number; range?: [number, number] } }>('/api/projects/:id/shorts', async (req) => {
   const p = load(req.params.id);
-  const s = createShort(p, Number(req.body.round));
+  const range = req.body.range;
+  const s =
+    Array.isArray(range) && range.length === 2
+      ? createPieceShort(p, Number(req.body.round), [Number(range[0]), Number(range[1])])
+      : createShort(p, Number(req.body.round));
   saveProject(p);
   return shortView(p, s);
 });
@@ -500,17 +505,26 @@ app.patch<{
     title?: string;
     /** how titles look (remembered for the next shorts) */
     titleStyle?: Partial<Settings['shortTitle']>;
+    /** the short's own subtitle text */
+    subtitle?: string;
+    /** how subtitles look (remembered for the next shorts) */
+    subtitleStyle?: Partial<Settings['shortSubtitle']>;
   };
 }>(
   '/api/projects/:id/shorts/:sid',
   async (req) => {
     const p = load(req.params.id);
     const s = loadShort(p, req.params.sid);
-    const { edits, layout, outputPath, captions, killfeed, overlay, loop, title, titleStyle } = req.body;
+    const { edits, layout, outputPath, captions, killfeed, overlay, loop, title, titleStyle, subtitle, subtitleStyle } = req.body;
     if (title !== undefined) s.title = title.slice(0, 200);
+    if (subtitle !== undefined) s.subtitle = subtitle.slice(0, 200);
     if (titleStyle) {
       p.settings.shortTitle = { ...p.settings.shortTitle, ...titleStyle };
       saveSettings({ ...loadSettings(), shortTitle: p.settings.shortTitle });
+    }
+    if (subtitleStyle) {
+      p.settings.shortSubtitle = { ...p.settings.shortSubtitle, ...subtitleStyle };
+      saveSettings({ ...loadSettings(), shortSubtitle: p.settings.shortSubtitle });
     }
     if (loop) {
       p.settings.shortLoop = { ...p.settings.shortLoop, ...loop };
@@ -578,7 +592,7 @@ app.post<{ Params: { id: string; sid: string }; Querystring: { for?: string } }>
 app.get<{ Params: { id: string; sid: string } }>('/api/projects/:id/shorts/:sid/feed', async (req) => {
   const p = load(req.params.id);
   const s = loadShort(p, req.params.sid);
-  const images = await shortFeedImages(p, shortKills(p, s.round));
+  const images = await shortFeedImages(p, shortKillsFor(p, s));
   return images.map((img) => (img ? { url: `/api/projects/${p.id}/killfeed/${img.key}`, w: img.w, h: img.h } : null));
 });
 

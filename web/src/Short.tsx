@@ -16,7 +16,7 @@ import {
   BORDER as FEED_BORDER, FEED_BG, feedAlpha, feedImageRect, feedMargin, feedOnScreen, feedSlot, holdKills, holdsFeed, feedStay, fitFeedScale, MAX_FEED_STAY, FEED_MARGIN, MAX_FEED_MARGIN, slideFrom, type FeedAlign, FEED_MUTED, FEED_RED, FEED_ROW, feedTextSize, feedTopPct, killMarks, MAX_FEED_SCALE, MIN_FEED_SCALE, PAD as FEED_PAD, SIDE_COLOR, weaponName,
 } from '../../server/shorts/killfeed.ts';
 import {
-  MAX_LINE_HEIGHT, MAX_TITLE_SIZE, MAX_WORD_SPACING, MIN_LINE_HEIGHT, MIN_TITLE_SIZE, MIN_WORD_SPACING, placeTitle, TITLE_PRESETS, TITLE_WIDTH, titleBoxes, titlePreset, titleWarnings, titleWords, wrapTitle, type TitleFont, type TitlePreset,
+  MAX_LINE_HEIGHT, MAX_TITLE_SIZE, MAX_WORD_SPACING, MIN_LINE_HEIGHT, MIN_TITLE_SIZE, MIN_WORD_SPACING, placeSubtitle, placeTitle, subtitleRoom, TITLE_PRESETS, TITLE_WIDTH, titleBoxes, titleExtent, titlePreset, titleWarnings, titleWords, wrapTitle, type TitleFont, type TitlePreset, type TitleStyle,
 } from '../../server/shorts/title.ts';
 
 /** canvas width of the 9:16 preview (half of a 1080-wide short) */
@@ -34,6 +34,7 @@ const WEBCAM_MODES: [WebcamMode, string, string][] = [
 const MAX_LOOP_AFTER = 5;
 const DEFAULT_OVERLAY = DEFAULT_SETTINGS.shortOverlay;
 const TITLE_DEFAULTS = DEFAULT_SETTINGS.shortTitle;
+const SUBTITLE_DEFAULTS = DEFAULT_SETTINGS.shortSubtitle;
 /** the overlay can be made this faint, but not invisible */
 const MIN_OPACITY = 0.1;
 const OVERLAY_ALIGNS: [OverlayAlign, string, string][] = [
@@ -90,6 +91,8 @@ export function ShortScreen({ id, sid }: { id: string; sid: string }) {
   const [loop, setLoopState] = useState<Settings['shortLoop'] | null>(null);
   const [title, setTitleState] = useState('');
   const [titleStyle, setTitleStyleState] = useState<Settings['shortTitle'] | null>(null);
+  const [subtitle, setSubtitleState] = useState('');
+  const [subtitleStyle, setSubtitleStyleState] = useState<Settings['shortSubtitle'] | null>(null);
   // the game's own kill-feed entries, cut out of the recording (takes a moment the first time)
   const [feedImages, setFeedImages] = useState<FeedImages>(null);
   // a clip made straight into a short: its kill feed being read; once done, the kills (and their entries) come in
@@ -129,6 +132,8 @@ export function ShortScreen({ id, sid }: { id: string; sid: string }) {
         setOverlayState(proj.settings.shortOverlay);
         setLoopState(proj.settings.shortLoop);
         setTitleState(short.short.title ?? '');
+        setSubtitleState(short.short.subtitle ?? '');
+        setSubtitleStyleState(proj.settings.shortSubtitle);
         setTitleStyleState(proj.settings.shortTitle);
         setJob(short.renderJob);
         setSocialJob(short.socialJob);
@@ -189,6 +194,14 @@ export function ShortScreen({ id, sid }: { id: string; sid: string }) {
     setTitleStyleState(t);
     later({ titleStyle: t });
   };
+  const setSubtitle = (t: string) => {
+    setSubtitleState(t);
+    later({ subtitle: t });
+  };
+  const setSubtitleStyle = (t: Settings['shortSubtitle']) => {
+    setSubtitleStyleState(t);
+    later({ subtitleStyle: t });
+  };
   // saved at once: the short's length depends on it
   const setLoop = (l: Settings['shortLoop']) => {
     setLoopState(l);
@@ -216,12 +229,14 @@ export function ShortScreen({ id, sid }: { id: string; sid: string }) {
   };
 
   const locate = useMemo(() => (p ? locator(p) : null), [p]);
-  if (!p || !v || !layout || !caps || !feed || !overlay || !loop || !titleStyle || !locate) {
+  if (!p || !v || !layout || !caps || !feed || !overlay || !loop || !titleStyle || !subtitleStyle || !locate) {
     return <main className="home">{error ? <div className="error">{error}</div> : <div className="muted">Loading…</div>}</main>;
   }
 
   const clips = p.mode === 'clips';
-  const name = v.direct ? p.name.replace(/^Short · /, '') : clips ? `Clip ${v.short.round}` : `Round ${v.short.round}`;
+  const base = v.direct ? p.name.replace(/^Short · /, '') : clips ? `Clip ${v.short.round}` : `Round ${v.short.round}`;
+  // a short made from a piece of the reel says which piece
+  const name = v.short.range ? `${base} · piece ${fmtTime(v.short.range[0])}–${fmtTime(v.short.range[1])}` : base;
   const running = job?.status === 'running';
   const socialRunning = socialJob?.status === 'running';
 
@@ -337,6 +352,10 @@ export function ShortScreen({ id, sid }: { id: string; sid: string }) {
               setTitle={setTitle}
               titleStyle={titleStyle}
               setTitleStyle={setTitleStyle}
+              subtitle={subtitle}
+              setSubtitle={setSubtitle}
+              subtitleStyle={subtitleStyle}
+              setSubtitleStyle={setSubtitleStyle}
               titleFonts={v.titleFonts}
               killfeed={v.killfeed}
             />
@@ -501,6 +520,10 @@ function ShortPreview({
   setTitle,
   titleStyle,
   setTitleStyle,
+  subtitle,
+  setSubtitle,
+  subtitleStyle,
+  setSubtitleStyle,
   titleFonts,
   killfeed,
 }: {
@@ -525,6 +548,10 @@ function ShortPreview({
   setTitle: (t: string) => void;
   titleStyle: Settings['shortTitle'];
   setTitleStyle: (t: Settings['shortTitle']) => void;
+  subtitle: string;
+  setSubtitle: (t: string) => void;
+  subtitleStyle: Settings['shortSubtitle'];
+  setSubtitleStyle: (t: Settings['shortSubtitle']) => void;
   titleFonts: ShortView['titleFonts'];
   /** the kill feed is known (CS2); off, any game: no kill-feed settings */
   killfeed: boolean;
@@ -663,37 +690,27 @@ function ShortPreview({
   const titleFont = useTitleFont(titlePreset(titleStyle.preset).font, titleFonts);
   // where the export puts it: kept above the gameplay, that's where this short's gameplay starts
   const seam = gameplayTop(frame, layout);
-  const placedTitle = useMemo(() => placeTitle(title, titleStyle, frame, titleFont, seam), [title, titleStyle, frame, titleFont, seam]);
-  const titleNotes = useMemo(() => {
-    const boxes = titleBoxes(wrapTitle(title, placedTitle, frame, titleFont), placedTitle, frame, titleFont);
-    if (!boxes.length) return [];
-    const extent = { top: boxes[0].y / frame.height, bottom: (boxes.at(-1)!.y + boxes.at(-1)!.h) / frame.height };
+  // the subtitle measured the same way; kept under the title, that's where the title ends (and the title leaves it room)
+  const subFont = useTitleFont(titlePreset(subtitleStyle.preset).font, titleFonts);
+  const placedTitle = useMemo(
+    () => placeTitle(title, titleStyle, frame, titleFont, seam, subtitleRoom(subtitle, subtitleStyle, frame, subFont)),
+    [title, titleStyle, frame, titleFont, seam, subtitle, subtitleStyle, subFont],
+  );
+  const placedSubtitle = useMemo(() => {
+    const titleBottom = titleExtent(title, placedTitle, frame, titleFont)?.bottom ?? null;
+    return placeSubtitle(subtitle, subtitleStyle, frame, subFont, titleBottom);
+  }, [title, placedTitle, titleFont, subtitle, subtitleStyle, frame, subFont]);
+  // where a text would be hard to see or in the way
+  const notesFor = (text: string, placed: TitleStyle, font: TitleFont) => {
+    const e = titleExtent(text, placed, frame, font);
+    if (!e) return [];
     const feedTop = feedTopPct(feed.positionPct, seam) / 100;
     const feedRows = Math.min(5, Math.max(1, kills.length));
     const feedBox = feed.enabled ? { top: feedTop, bottom: feedTop + (feedRows * FEED_ROW * feedTextSize(frame, shownScale)) / frame.height } : null;
-    return titleWarnings(extent, { split: seam, bottom: layoutBands(frame, layout).safe / frame.height }, feedBox);
-  }, [title, placedTitle, frame, titleFont, feed.enabled, feed.positionPct, layout, kills.length, shownScale]);
-  const titleInput = useRef<HTMLTextAreaElement>(null);
-  // the selected words wrapped in stars (or the stars taken off them): they show in the preset's accent
-  const emphasise = () => {
-    const el = titleInput.current;
-    if (!el) return;
-    let { selectionStart: a, selectionEnd: b } = el;
-    // nothing selected: the word at the cursor
-    if (a === b) {
-      while (a > 0 && !/\s/.test(title[a - 1])) a--;
-      while (b < title.length && !/\s/.test(title[b])) b++;
-    }
-    const picked = title.slice(a, b);
-    if (!picked.trim()) return;
-    const starred = /^\*.*\*$/s.test(picked);
-    const next = starred ? picked.slice(1, -1) : `*${picked.replace(/\*/g, '')}*`;
-    setTitle(title.slice(0, a) + next + title.slice(b));
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(a, a + next.length);
-    });
+    return titleWarnings({ top: e.top / frame.height, bottom: e.bottom / frame.height }, { split: seam, bottom: layoutBands(frame, layout).safe / frame.height }, feedBox);
   };
+  const titleNotes = notesFor(title, placedTitle, titleFont);
+  const subtitleNotes = notesFor(subtitle, placedSubtitle, subFont);
   return (
     <>
     <div className="short-side">
@@ -727,6 +744,9 @@ function ShortPreview({
         {overlay.enabled && overlay.path && <OverlayPicture overlay={overlay} setOverlay={setOverlay} frame={frame} />}
         {/* dragged, it's placed by hand from where it's shown */}
         {title.trim() && <TitleText text={title} style={placedTitle} setStyle={(t) => setTitleStyle({ ...t, aboveGameplay: false })} frame={frame} font={titleFont} />}
+        {subtitle.trim() && (
+          <TitleText text={subtitle} style={placedSubtitle} setStyle={(t) => setSubtitleStyle({ ...t, underTitle: false })} frame={frame} font={subFont} what="subtitle" />
+        )}
         {shown && (
           <div className="caption-overlay" style={{ ['--pos' as string]: `${style.positionPct}%`, ['--size' as string]: `${(style.sizePct * frame.height) / frame.width}cqw` }}>
             <div className={`caption-sample style-${style.style}`} style={{ fontFamily: `'${style.font}', 'Arial Black', sans-serif` }}>
@@ -739,7 +759,7 @@ function ShortPreview({
           </div>
         )}
       </div>
-      <div className="muted small short-hint">Click to play · drag the line to resize the {hasCamera(layout) ? 'camera' : 'top safe area'} · drag the title, overlay to move them</div>
+      <div className="muted small short-hint">Click to play · drag the line to resize the {hasCamera(layout) ? 'camera' : 'top safe area'} · drag the title, subtitle, overlay to move them</div>
     </div>
       <div className="short-settings small">
         <style>{[...new Set(TITLE_PRESETS.map((t) => t.font))].map((font) => `@font-face{font-family:'${font}';src:url('/api/fonts/${encodeURIComponent(font)}')}`).join('')}</style>
@@ -753,123 +773,44 @@ function ShortPreview({
           ))}
         </div>
         {tab === 'title' && (
-        <div className="settings-panel">
-          <label className="field">
-            <span>Title</span>
-            <textarea
-              ref={titleInput}
-              className="input short-title-input"
-              rows={2}
-              maxLength={200}
-              placeholder="What the short is about, e.g. THAT WAS *INSANE* (Enter for a new line)"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </label>
-          <div className="row title-emphasis">
-            <button className="btn btn-xs" onClick={emphasise} title="Wrap the selected words (or the word at the cursor) in *stars*; again to take them off">
-              Emphasise
-            </button>
-            <span className="muted">
-              Words in <span className="mono">*stars*</span> show in the preset's accent colour
-            </span>
-          </div>
-          <div className="title-presets" role="radiogroup" aria-label="Title style">
-            {TITLE_PRESETS.map((t) => (
-              <button
-                key={t.id}
-                role="radio"
-                className={`title-preset ${titleStyle.preset === t.id ? 'on' : ''}`}
-                aria-checked={titleStyle.preset === t.id}
-                title={t.name}
-                onClick={() => setTitleStyle({ ...titleStyle, preset: t.id })}
-              >
-                <PresetSample t={t} />
-                <em>{t.name}</em>
-              </button>
-            ))}
-          </div>
-          <label className="row setting">
-            <span className="muted">Size</span>
-            <input
-              className="input"
-              type="number"
-              min={MIN_TITLE_SIZE}
-              max={MAX_TITLE_SIZE}
-              step={0.5}
-              value={titleStyle.sizePct}
-              onChange={(e) => setTitleStyle({ ...titleStyle, sizePct: Math.min(MAX_TITLE_SIZE, Math.max(MIN_TITLE_SIZE, Number(e.target.value) || MIN_TITLE_SIZE)) })}
-            />
-            <span className="muted">% of the height</span>
-          </label>
-          <label className="row setting">
-            <span className="muted">From top</span>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={90}
-              step={1}
-              value={Math.round(placedTitle.positionPct)}
-              onChange={(e) => setTitleStyle({ ...titleStyle, aboveGameplay: false, positionPct: Math.min(90, Math.max(0, Number(e.target.value) || 0)) })}
-            />
-            <span className="muted">%{title.trim() ? ', or drag it' : ''}</span>
-          </label>
-          <label className="row">
-            <input
-              type="checkbox"
-              checked={!!titleStyle.aboveGameplay}
-              onChange={(e) => setTitleStyle({ ...titleStyle, aboveGameplay: e.target.checked, positionPct: placedTitle.positionPct })}
-            />
-            <span title="Its bottom sits on the camera's lower edge, just above the gameplay: the same place in every short, clear of the crosshair">
-              Keep it just above the gameplay
-            </span>
-          </label>
-          {title.trim() && titleNotes.map((n) => (
-            <div key={n} className="warn-text small">
-              {n}
-            </div>
-          ))}
-          <label className="row setting">
-            <span className="muted">Line height</span>
-            <input
-              className="input"
-              type="number"
-              min={MIN_LINE_HEIGHT}
-              max={MAX_LINE_HEIGHT}
-              step={0.05}
-              value={titleStyle.lineHeight}
-              onChange={(e) =>
-                setTitleStyle({ ...titleStyle, lineHeight: Math.min(MAX_LINE_HEIGHT, Math.max(MIN_LINE_HEIGHT, Number(e.target.value) || 1)) })
-              }
-            />
-            <span className="muted">× (1 = the font's own)</span>
-          </label>
-          <label className="row setting">
-            <span className="muted">Word spacing</span>
-            <input
-              className="input"
-              type="number"
-              min={MIN_WORD_SPACING}
-              max={MAX_WORD_SPACING}
-              step={0.25}
-              value={titleStyle.wordSpacing}
-              onChange={(e) =>
-                setTitleStyle({ ...titleStyle, wordSpacing: Math.min(MAX_WORD_SPACING, Math.max(MIN_WORD_SPACING, Number(e.target.value) || 1)) })
-              }
-            />
-            <span className="muted">× (1 = normal)</span>
-          </label>
-          <div>
-            <button
-              className="btn btn-xs"
-              title={`Size ${TITLE_DEFAULTS.sizePct}%, ${TITLE_DEFAULTS.positionPct}% from the top, line height ${TITLE_DEFAULTS.lineHeight}, word spacing ${TITLE_DEFAULTS.wordSpacing} (keeps the style)`}
-              onClick={() => setTitleStyle({ ...TITLE_DEFAULTS, preset: titleStyle.preset })}
-            >
-              Reset to TEYE defaults
-            </button>
-          </div>
-        </div>
+          <TextSettings
+            what="Title"
+            placeholder="What the short is about, e.g. THAT WAS *INSANE* (Enter for a new line)"
+            text={title}
+            setText={setTitle}
+            style={titleStyle}
+            setStyle={setTitleStyle}
+            placed={placedTitle}
+            anchor={{
+              label: 'Keep it just above the gameplay',
+              hint: "Its bottom sits on the camera's lower edge, just above the gameplay: the same place in every short, clear of the crosshair",
+              on: !!titleStyle.aboveGameplay,
+              set: (on) => setTitleStyle({ ...titleStyle, aboveGameplay: on, positionPct: placedTitle.positionPct }),
+              off: { aboveGameplay: false },
+            }}
+            notes={titleNotes}
+            defaults={TITLE_DEFAULTS}
+          />
+        )}
+        {tab === 'subtitle' && (
+          <TextSettings
+            what="Subtitle"
+            placeholder="A second, smaller line: the setup or the context, e.g. 1v3 on *A SITE* with 20 HP"
+            text={subtitle}
+            setText={setSubtitle}
+            style={subtitleStyle}
+            setStyle={setSubtitleStyle}
+            placed={placedSubtitle}
+            anchor={{
+              label: 'Keep it just under the title',
+              hint: 'Its top sits just below the title, wherever the title is and however many lines it has (with no title, it stays where you put it)',
+              on: !!subtitleStyle.underTitle,
+              set: (on) => setSubtitleStyle({ ...subtitleStyle, underTitle: on, positionPct: placedSubtitle.positionPct }),
+              off: { underTitle: false },
+            }}
+            notes={subtitleNotes}
+            defaults={SUBTITLE_DEFAULTS}
+          />
         )}
         {tab === 'overlay' && (
         <div className="settings-panel">
@@ -1092,9 +1033,10 @@ function ShortPreview({
   );
 }
 
-type SettingsTab = 'title' | 'feed' | 'overlay' | 'frame';
+type SettingsTab = 'title' | 'subtitle' | 'feed' | 'overlay' | 'frame';
 const SETTINGS_TABS: [SettingsTab, string][] = [
   ['title', 'Title'],
+  ['subtitle', 'Subtitle'],
   ['feed', 'Kill feed'],
   ['overlay', 'Overlay'],
   ['frame', 'Frame & captions'],
@@ -1404,14 +1346,182 @@ function useTitleFont(font: string, fonts: ShortView['titleFonts'] | undefined):
   return useMemo(() => ({ scale: m?.scale ?? 1, width, ascent: m?.ascent ?? undefined, cap: m?.cap ?? undefined }), [m?.scale, m?.ascent, m?.cap, width]);
 }
 
-/** The short's title where the export puts it, over its rounded boxes; dragged up or down to move it. */
-function TitleText({ text, style, setStyle, frame, font }: { text: string; style: Settings['shortTitle']; setStyle: (t: Settings['shortTitle']) => void; frame: Video; font: TitleFont }) {
+type TextStyle = TitleStyle & { lineHeight: number; wordSpacing: number };
+
+/**
+ * A short's title or subtitle settings: its text (with Emphasise), its look
+ * (one of the presets), size, place (kept somewhere by itself, or set: by
+ * hand here or by dragging it), line height, word spacing, and where it would
+ * be in the way.
+ */
+function TextSettings<S extends TextStyle>({
+  what,
+  placeholder,
+  text,
+  setText,
+  style,
+  setStyle,
+  placed,
+  anchor,
+  notes,
+  defaults,
+}: {
+  what: string;
+  placeholder: string;
+  text: string;
+  setText: (t: string) => void;
+  style: S;
+  setStyle: (s: S) => void;
+  /** as drawn (where it's kept, when it's kept somewhere) */
+  placed: S;
+  /** kept somewhere by itself; `off` is what placing it by hand sets */
+  anchor: { label: string; hint: string; on: boolean; set: (on: boolean) => void; off: Partial<S> };
+  notes: string[];
+  defaults: S;
+}) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  // the selected words wrapped in stars (or the stars taken off them): they show in the preset's accent
+  const emphasise = () => {
+    const el = input.current;
+    if (!el) return;
+    let { selectionStart: a, selectionEnd: b } = el;
+    // nothing selected: the word at the cursor
+    if (a === b) {
+      while (a > 0 && !/\s/.test(text[a - 1])) a--;
+      while (b < text.length && !/\s/.test(text[b])) b++;
+    }
+    const picked = text.slice(a, b);
+    if (!picked.trim()) return;
+    const starred = /^\*.*\*$/s.test(picked);
+    const next = starred ? picked.slice(1, -1) : `*${picked.replace(/\*/g, '')}*`;
+    setText(text.slice(0, a) + next + text.slice(b));
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(a, a + next.length);
+    });
+  };
+  const num = (v: string, min: number, max: number, fallback: number) => Math.min(max, Math.max(min, Number(v) || fallback));
+  return (
+    <div className="settings-panel">
+      <label className="field">
+        <span>{what}</span>
+        <textarea
+          ref={input}
+          className="input short-title-input"
+          rows={2}
+          maxLength={200}
+          placeholder={placeholder}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+      </label>
+      <div className="row title-emphasis">
+        <button className="btn btn-xs" onClick={emphasise} title="Wrap the selected words (or the word at the cursor) in *stars*; again to take them off">
+          Emphasise
+        </button>
+        <span className="muted">
+          Words in <span className="mono">*stars*</span> show in the preset's accent colour
+        </span>
+      </div>
+      <div className="title-presets" role="radiogroup" aria-label={`${what} style`}>
+        {TITLE_PRESETS.map((t) => (
+          <button
+            key={t.id}
+            role="radio"
+            className={`title-preset ${style.preset === t.id ? 'on' : ''}`}
+            aria-checked={style.preset === t.id}
+            title={t.name}
+            onClick={() => setStyle({ ...style, preset: t.id })}
+          >
+            <PresetSample t={t} />
+            <em>{t.name}</em>
+          </button>
+        ))}
+      </div>
+      <label className="row setting">
+        <span className="muted">Size</span>
+        <input
+          className="input"
+          type="number"
+          min={MIN_TITLE_SIZE}
+          max={MAX_TITLE_SIZE}
+          step={0.5}
+          value={style.sizePct}
+          onChange={(e) => setStyle({ ...style, sizePct: num(e.target.value, MIN_TITLE_SIZE, MAX_TITLE_SIZE, MIN_TITLE_SIZE) })}
+        />
+        <span className="muted">% of the height</span>
+      </label>
+      <label className="row setting">
+        <span className="muted">From top</span>
+        <input
+          className="input"
+          type="number"
+          min={0}
+          max={90}
+          step={1}
+          value={Math.round(placed.positionPct)}
+          onChange={(e) => setStyle({ ...style, ...anchor.off, positionPct: num(e.target.value, 0, 90, 0) })}
+        />
+        <span className="muted">%{text.trim() ? ', or drag it' : ''}</span>
+      </label>
+      <label className="row">
+        <input type="checkbox" checked={anchor.on} onChange={(e) => anchor.set(e.target.checked)} />
+        <span title={anchor.hint}>{anchor.label}</span>
+      </label>
+      {text.trim() &&
+        notes.map((n) => (
+          <div key={n} className="warn-text small">
+            {n}
+          </div>
+        ))}
+      <label className="row setting">
+        <span className="muted">Line height</span>
+        <input
+          className="input"
+          type="number"
+          min={MIN_LINE_HEIGHT}
+          max={MAX_LINE_HEIGHT}
+          step={0.05}
+          value={style.lineHeight}
+          onChange={(e) => setStyle({ ...style, lineHeight: num(e.target.value, MIN_LINE_HEIGHT, MAX_LINE_HEIGHT, 1) })}
+        />
+        <span className="muted">× (1 = the font's own)</span>
+      </label>
+      <label className="row setting">
+        <span className="muted">Word spacing</span>
+        <input
+          className="input"
+          type="number"
+          min={MIN_WORD_SPACING}
+          max={MAX_WORD_SPACING}
+          step={0.25}
+          value={style.wordSpacing}
+          onChange={(e) => setStyle({ ...style, wordSpacing: num(e.target.value, MIN_WORD_SPACING, MAX_WORD_SPACING, 1) })}
+        />
+        <span className="muted">× (1 = normal)</span>
+      </label>
+      <div>
+        <button
+          className="btn btn-xs"
+          title={`Size ${defaults.sizePct}%, ${defaults.positionPct}% from the top, line height ${defaults.lineHeight}, word spacing ${defaults.wordSpacing} (keeps the style)`}
+          onClick={() => setStyle({ ...defaults, preset: style.preset })}
+        >
+          Reset to TEYE defaults
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The short's title (or subtitle) where the export puts it, over its rounded boxes; dragged up or down to move it. */
+function TitleText<S extends TextStyle>({ text, style, setStyle, frame, font, what = 'title' }: { text: string; style: S; setStyle: (t: S) => void; frame: Video; font: TitleFont; what?: string }) {
   const preset = titlePreset(style.preset);
   const { scale } = font;
   const cssBox = useFontBox(preset.font);
   // broken into lines the way the export breaks them, its boxes where the export draws them
   const lines = wrapTitle(text, style, frame, font);
   const boxes = preset.box ? titleBoxes(lines, style, frame, font) : [];
+  const layer = useRef<HTMLDivElement>(null);
   const drag = useRef<{ y0: number; pos0: number; h: number } | null>(null);
   const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -1426,25 +1536,29 @@ function TitleText({ text, style, setStyle, frame, font }: { text: string; style
     setStyle({ ...style, positionPct: Math.round(pos * 10) / 10 });
   };
   const onUp = () => (drag.current = null);
-  const pctW = (n: number) => `${(n * 100) / frame.width}%`;
-  const pctH = (n: number) => `${(n * 100) / frame.height}%`;
-  const cqw = (n: number) => `${(n * 100) / frame.width}cqw`;
+  // laid out at the export's own size, then shrunk to the preview: tiny on-screen text (a small preview, a
+  // small subtitle) is never drawn wider or narrower than its box by the browser's minimum font size and pixel rounding
+  const k = usePreviewScale(layer, frame.width);
   const size = (frame.height * style.sizePct) / 100;
   const boxShadow = preset.shadow ? Math.max(1, size * preset.shadow.offset) : 0;
   return (
-    <>
+    <div
+      ref={layer}
+      className="title-layer"
+      style={{ width: frame.width, height: frame.height, transform: `scale(${k})`, visibility: k ? undefined : 'hidden' }}
+    >
       {boxes.map((b, i) => (
         <div
           key={i}
           className="short-title-box"
           style={{
-            left: pctW(b.x),
-            top: pctH(b.y),
-            width: pctW(b.w),
-            height: pctH(b.h),
-            borderRadius: cqw(b.r),
+            left: b.x,
+            top: b.y,
+            width: b.w,
+            height: b.h,
+            borderRadius: b.r,
             background: preset.box!,
-            boxShadow: preset.shadow ? `${cqw(boxShadow)} ${cqw(boxShadow)} 0 ${rgba(preset.shadow.color, preset.shadow.alpha)}` : undefined,
+            boxShadow: preset.shadow ? `${boxShadow}px ${boxShadow}px 0 ${rgba(preset.shadow.color, preset.shadow.alpha)}` : undefined,
           }}
         />
       ))}
@@ -1452,17 +1566,17 @@ function TitleText({ text, style, setStyle, frame, font }: { text: string; style
         className="short-title"
         style={{
           // each line's baseline where the export puts it (the browser would put it a little higher or lower)
-          top: `calc(${style.positionPct}% + ${baselineShift(cssBox, 1 / scale, (font.ascent ?? 0.8) / scale)}em)`,
+          top: `calc(${(style.positionPct * frame.height) / 100}px + ${baselineShift(cssBox, 1 / scale, (font.ascent ?? 0.8) / scale)}em)`,
           // the export's letters: its font size times this font's scale; a line is the whole font size tall, as in the export
-          fontSize: `${(style.sizePct * frame.height * scale) / frame.width}cqw`,
+          fontSize: size * scale,
           lineHeight: 1 / scale,
           // added to each space, in em of the letters: the export stretches the space itself
           wordSpacing: `${((style.wordSpacing ?? 1) - 1) * font.width(' ')}em`,
-          width: `${TITLE_WIDTH * 100}%`,
+          width: TITLE_WIDTH * frame.width,
           // the export turns the title about its middle
           transform: `translateX(-50%)${preset.tilt ? ` rotate(${preset.tilt}deg)` : ''}`,
         }}
-        title="Drag up or down to move the title"
+        title={`Drag up or down to move the ${what}`}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -1478,8 +1592,28 @@ function TitleText({ text, style, setStyle, frame, font }: { text: string; style
           </div>
         ))}
       </div>
-    </>
+    </div>
   );
+}
+
+/** How much a layer `width` px wide must shrink to fill its parent's width (0 until it's measured). */
+function usePreviewScale(layer: React.RefObject<HTMLDivElement | null>, width: number) {
+  const [k, setK] = useState(0);
+  useEffect(() => {
+    const parent = layer.current?.parentElement;
+    if (!parent) return;
+    const measure = () => setK(parent.getBoundingClientRect().width / width);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(parent);
+    // also on a window resize (a resize observer waits for the page to be drawn, which a hidden page isn't)
+    addEventListener('resize', measure);
+    return () => {
+      ro.disconnect();
+      removeEventListener('resize', measure);
+    };
+  }, [layer, width]);
+  return k;
 }
 
 /**

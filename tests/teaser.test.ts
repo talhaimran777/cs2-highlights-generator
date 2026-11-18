@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fadeIn, FLASH_S, pickTeaser, playKind, planTeaser, RAMP_SPEED, SHOT_POST_S, SHOT_PRE_S, TEASER_GRADE, teaserCuts, teaserLength, teaserLook, teaserMoments, teaserText, WHOOSH_SOURCE, WHOOSH_VOLUME, type TeaserMoment } from '../server/teaser.ts';
+import { fadeIn, FLASH_S, pickTeaser, playKind, planTeaser, SHOT_POST_S, SHOT_PRE_S, TEASER_GRADE, teaserCuts, teaserLength, teaserLook, teaserMoments, teaserText, WHOOSH_SOURCE, WHOOSH_VOLUME, type TeaserMoment } from '../server/teaser.ts';
 import { DEFAULT_SETTINGS, type Kill, type MatchData, type Round, type Side, type SyncModel } from '../server/types.ts';
 
 const TICK = 64;
@@ -110,23 +110,24 @@ describe('the cold open: what it plays', () => {
     expect(planTeaser(match, '', sync, inVideo, 10_000)).toEqual([]);
   });
 
-  it('its cuts in order: hard cuts; the hook slows before its last kill, the last moment flashes in, the open flashes out', () => {
+  it('its cuts in order: one per shot, all at full speed; the last moment flashes in, the open flashes out', () => {
     const open: TeaserMoment[] = [byRound(3), byRound(2)];
     const cuts = teaserCuts(open);
     expect(cuts.map((c) => [c.tag, c.first, c.kicker, c.pop, c.flashIn, c.flashOut, c.speed])).toEqual([
       ['*4K*', true, true, true, false, false, 1],
       ['*4K*', false, true, false, false, false, 1],
-      // the 4K's last kill (at 250 s): slowed up to just before it, then the kill at full speed
-      ['*4K*', false, true, false, false, false, RAMP_SPEED],
       ['*4K*', false, true, false, false, false, 1],
       ['*NO-SCOPE*', false, false, true, true, true, 1],
     ]);
-    const [slow, kill] = cuts.slice(2, 4);
-    expect(slow.end).toBe(kill.start);
-    expect(kill.start).toBeCloseTo(250 - 0.12);
-    expect(kill.end).toBeCloseTo(250 + SHOT_POST_S);
-    // the slowed part plays longer than the footage it shows
-    expect(teaserLength(cuts)).toBeCloseTo(cuts.reduce((s, c) => s + c.end - c.start, 0) + (slow.end - slow.start) * (1 / RAMP_SPEED - 1));
+    // the 4K's last kill (at 250 s): a second before it, a beat after it
+    expect(cuts[2].start).toBeCloseTo(250 - SHOT_PRE_S);
+    expect(cuts[2].end).toBeCloseTo(250 + SHOT_POST_S);
+    expect(teaserLength(cuts)).toBeCloseTo(cuts.reduce((s, c) => s + c.end - c.start, 0));
+  });
+
+  it('gives each shot a little room either side of its kill', () => {
+    expect(SHOT_PRE_S).toBe(1.0);
+    expect(SHOT_POST_S).toBe(0.65);
   });
 
   it('its look: graded, an impact as each moment starts, flashes only where marked', () => {

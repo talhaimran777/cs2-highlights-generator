@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, fmtTime, locator, type Clip, type Edits, type Located, type Moment, type ProjectView } from './api.ts';
 import { applyEdits, subtractRange } from '../../server/edit/edits.ts';
-import { buildSegments, parseFps, PlayerControls, ReelStage, segIndexAt, useReelPlayer, type ReelPlayer } from './reel.tsx';
+import { buildSegments, parseFps, PlayerControls, ReelStage, segIndexAt, useReelPlayer, type ReelPlayer, type Segment } from './reel.tsx';
 
 type Update = (fn: () => Promise<ProjectView>) => Promise<void>;
 
@@ -24,6 +24,33 @@ const isTyping = (e: KeyboardEvent) =>
  */
 export function Editor({ p, update, onNext, nextLabel }: { p: ProjectView; update: Update; onNext: () => void; nextLabel: string }) {
   const onSave = useCallback((e: Edits) => void update(() => api.patch(p.id, { edits: e })), [p.id, update]);
+  // right-click a piece: a short of just that piece, in a new tab (the one already made of it, if there is one)
+  const pieceMenu = (seg: Segment, flush: () => void): PieceMenuItem[] => {
+    const range: [number, number] = [seg.recStart, seg.recEnd];
+    const made = p.shorts?.find((s) => s.range && Math.abs(s.range[0] - range[0]) < 0.05 && Math.abs(s.range[1] - range[1]) < 0.05);
+    return [
+      {
+        label: made ? 'Open short' : 'Create short',
+        hint: 'A 9:16 short of just this piece, in a new tab',
+        run: async () => {
+          flush();
+          // opened now, inside the click, so the browser doesn't take it for a pop-up; pointed at the short once it's made
+          const tab = window.open('', '_blank');
+          try {
+            const v = await api.createPieceShort(p.id, seg.clip.round, range);
+            const url = `${location.origin}${location.pathname}#${p.id}/short/${v.short.id}`;
+            if (tab) tab.location.href = url;
+            else location.hash = `${p.id}/short/${v.short.id}`;
+            // the project knows its new short (the menu then says Open short)
+            if (!made) void update(() => api.get(p.id));
+          } catch (e: any) {
+            tab?.close();
+            alert(e.message);
+          }
+        },
+      },
+    ];
+  };
   return (
     <TimelineEditor
       id={p.id}
@@ -48,6 +75,7 @@ export function Editor({ p, update, onNext, nextLabel }: { p: ProjectView; updat
         </button>
       )}
       stage={(player, badge) => <ReelStage player={player}>{badge}</ReelStage>}
+      pieceMenu={pieceMenu}
     />
   );
 }
@@ -72,10 +100,19 @@ export interface TimelineEditorProps {
   actions?: (flush: () => void) => ReactNode;
   /** the picture: `badge` names the piece playing */
   stage: (player: ReelPlayer, badge: ReactNode) => ReactNode;
+  /** what a right-click on a piece offers (none: no menu); `flush` saves pending edits first */
+  pieceMenu?: (segment: Segment, flush: () => void) => PieceMenuItem[];
+}
+
+export interface PieceMenuItem {
+  label: string;
+  /** what it does, on hover */
+  hint?: string;
+  run: () => void;
 }
 
 /** The timeline editor, for any set of pieces (the reel, or a short). */
-export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, moments, locate, title, what, empty, actions, stage }: TimelineEditorProps) {
+export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, moments, locate, title, what, empty, actions, stage, pieceMenu }: TimelineEditorProps) {
   // --- edits + undo -------------------------------------------------------
   const [edits, setEdits] = useState<Edits>(initialEdits);
   const [history, setHistory] = useState<{ past: Edits[]; future: Edits[] }>({ past: [], future: [] });
@@ -377,6 +414,32 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
     return () => removeEventListener('keydown', on);
   }, []);
 
+  // --- a piece's right-click menu (only where the editor offers one) ------
+  const [menu, setMenu] = useState<{ x: number; y: number; seg: Segment } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    // a click anywhere but on the menu, a key, a scroll or a zoom closes it
+    const onDown = (e: PointerEvent) => !(e.target as HTMLElement).closest?.('.tl-menu') && close();
+    addEventListener('pointerdown', onDown, true);
+    addEventListener('keydown', onKey);
+    addEventListener('wheel', close, true);
+    addEventListener('resize', close);
+    return () => {
+      removeEventListener('pointerdown', onDown, true);
+      removeEventListener('keydown', onKey);
+      removeEventListener('wheel', close, true);
+      removeEventListener('resize', close);
+    };
+  }, [menu]);
+  const onSegMenu = (e: React.MouseEvent, s: Segment) => {
+    if (!pieceMenu) return;
+    e.preventDefault();
+    setSelected(s.recStart);
+    setMenu({ x: e.clientX, y: e.clientY, seg: s });
+  };
+
   if (baseClips.length === 0) {
     return (
       <section className="card">
@@ -490,7 +553,8 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
                   key={`${s.recStart}`}
                   className={`tl-seg kind-${kind} ${i === selIdx ? 'selected' : ''} ${d ? 'dragging' : ''}`}
                   style={{ left: left * zoom, width: Math.max(1, width * zoom) }}
-                  title={`${label(s.clip)} · ${fmtTime(s.reelEnd - s.reelStart)}`}
+                  title={`${label(s.clip)} · ${fmtTime(s.reelEnd - s.reelStart)}${pieceMenu ? ' · right-click for more' : ''}`}
+                  onContextMenu={(e) => onSegMenu(e, s)}
                 >
                   <span>{label(s.clip)}</span>
                   {d && Math.abs(d.rec - d.orig) > 0.005 && (
@@ -510,7 +574,30 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
         </div>
       </div>
 
+      {menu && pieceMenu && (
+        <div className="tl-menu" role="menu" style={{ left: menu.x, top: menu.y }} onContextMenu={(e) => e.preventDefault()}>
+          {pieceMenu(menu.seg, flush).map((item) => (
+            <button
+              key={item.label}
+              role="menuitem"
+              title={item.hint}
+              onClick={() => {
+                setMenu(null);
+                item.run();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="muted small shortcuts">
+        {pieceMenu && (
+          <>
+            right-click a piece: make a short of it ·{' '}
+          </>
+        )}
         <kbd>Space</kbd> play · <kbd>M</kbd> mute · <kbd>Shift</kbd>+<kbd>&gt;</kbd>/<kbd>&lt;</kbd> speed ·<kbd>Q</kbd> cut left of playhead · <kbd>W</kbd> cut right · <kbd>S</kbd> split · <kbd>Del</kbd> delete selected piece · drag a piece's edge to trim it, or out to bring back cut footage
         · <kbd>Ctrl+Z</kbd> undo · <kbd>←</kbd>/<kbd>→</kbd> frame (Shift: 1 s) · <kbd>↑</kbd>/<kbd>↓</kbd> edit points · <kbd>Ctrl</kbd>+wheel zoom ·{' '}
         <kbd>\</kbd> fit

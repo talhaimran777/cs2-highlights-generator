@@ -6,3 +6,5 @@ data/
 tools/
 server/assets/fonts/*.ttf
 .env
+# a demoparser2 built from source (scripts/build-demoparser.sh): rebuilt per machine
+vendor/demoparser2/*.node

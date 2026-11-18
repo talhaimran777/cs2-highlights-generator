@@ -14,14 +14,14 @@ import type { Kill, MatchData, SyncModel } from './types.ts';
 import { time } from './captions/ass.ts';
 import { TEYE_CRIMSON } from './shorts/title.ts';
 
-/** a shot starts this long before its first kill (the aim landing) */
-export const SHOT_PRE_S = 0.8;
-/** and runs this long past its last (the kill registering, the feed popping) */
-export const SHOT_POST_S = 0.45;
+/** a shot starts this long before its first kill (the aim landing, with a moment to take it in) */
+export const SHOT_PRE_S = 1.0;
+/** and runs this long past its last (the kill registering, the feed popping, a beat before the next cut) */
+export const SHOT_POST_S = 0.65;
 /** kills closer than this are one shot (a spray, a double) */
 export const CHAIN_S = 1.6;
 /** no shot runs longer than this: a long spray keeps its last kills */
-export const MAX_SHOT_S = 3.6;
+export const MAX_SHOT_S = 4.0;
 export const DEFAULT_TEASER_S = 10;
 export const MIN_TEASER_S = 5;
 export const MAX_TEASER_S = 30;
@@ -148,8 +148,10 @@ export function pickTeaser(moments: TeaserMoment[], seconds = DEFAULT_TEASER_S):
   let total = 0;
   let shots = 0;
   const fits = (m: TeaserMoment) =>
-    // the hook always; after it, a moment that would blow the budget gives way to a shorter one (it may run a little over)
-    picked.length === 0 || (total + duration(m) <= budget + 1.5 && shots + m.shots.length <= MAX_SHOTS);
+    // the hook always, and a second moment even past the budget (one moment is no trailer); after that, a moment
+    // that would blow the budget gives way to a shorter one (it may run a little over)
+    picked.length < MIN_MOMENTS ? shots + m.shots.length <= MAX_SHOTS : total + duration(m) <= budget + 1.5 && shots + m.shots.length <= MAX_SHOTS;
+  const full = () => (total >= budget && picked.length >= MIN_MOMENTS) || picked.length >= MAX_MOMENTS;
   const take = (m: TeaserMoment) => {
     picked.push(m);
     total += duration(m);
@@ -158,7 +160,7 @@ export function pickTeaser(moments: TeaserMoment[], seconds = DEFAULT_TEASER_S):
   // first new kinds of play, then (only if there's room left) more of the same
   for (const sameKindOk of [false, true]) {
     for (const m of ranked) {
-      if (total >= budget || picked.length >= MAX_MOMENTS) break;
+      if (full()) break;
       if (picked.includes(m) || !fits(m)) continue;
       if (!sameKindOk && picked.some((p) => playKind(p.tag) === playKind(m.tag))) continue;
       take(m);
@@ -173,20 +175,13 @@ export function planTeaser(match: MatchData, me: string, sync: SyncModel | null,
   return pickTeaser(teaserMoments(match, me, sync, rounds, videoDuration), seconds);
 }
 
-/** the best moment's last kill plays slowed to this before it lands, then back to full speed for the kill */
-export const RAMP_SPEED = 0.6;
-/** the slowed window: at most this much footage right before the kill (a burst's earlier kills play at full speed) */
-const RAMP_WINDOW_S = 0.8;
-/** the slow part stops this long before the kill, so the kill itself plays at full speed */
-const RAMP_LEAD_S = 0.12;
-
 /** One cut of the open, as it's rendered. */
 export interface TeaserCut {
   round: number;
   /** recording seconds */
   start: number;
   end: number;
-  /** played at this speed (1 = as recorded) */
+  /** played at this speed: always 1, as recorded (nothing in the open is slowed) */
   speed: number;
   /** its moment's headline */
   tag: string;
@@ -203,10 +198,9 @@ export interface TeaserCut {
 }
 
 /**
- * The open's cuts in play order. Hard cuts throughout. The hook (the best
- * moment, first) has the only speed ramp: its final shot slowed just before
- * the kill, the kill itself at full speed. The last moment comes in from a
- * quick flash, and the open flashes out into the video.
+ * The open's cuts in play order, every shot at full speed. Hard cuts
+ * throughout; the last moment comes in from a quick flash, and the open
+ * flashes out into the video.
  */
 export function teaserCuts(moments: TeaserMoment[]): TeaserCut[] {
   const cuts: TeaserCut[] = [];
@@ -214,25 +208,15 @@ export function teaserCuts(moments: TeaserMoment[]): TeaserCut[] {
     const hook = mi === 0;
     const last = mi === moments.length - 1 && moments.length > 1;
     m.shots.forEach((s, si) => {
-      const base = { round: m.round, tag: m.tag, first: hook && si === 0, kicker: hook, pop: si === 0, flashIn: last && si === 0, flashOut: false };
-      const killAt = s.end - SHOT_POST_S;
-      const slowTo = killAt - RAMP_LEAD_S;
-      const slowFrom = Math.max(s.start, slowTo - RAMP_WINDOW_S);
-      if (hook && si === m.shots.length - 1 && slowTo - slowFrom > 0.25) {
-        // the same footage running on, so no fade, pop or flash where its parts meet:
-        // full speed up to the window before the kill, slowed through it, full speed for the kill
-        const on = { first: false, pop: false, flashIn: false };
-        if (slowFrom - s.start > 0.05) cuts.push({ ...base, start: s.start, end: slowFrom, speed: 1 });
-        cuts.push({ ...base, ...(slowFrom - s.start > 0.05 ? on : {}), start: slowFrom, end: slowTo, speed: RAMP_SPEED });
-        cuts.push({ ...base, ...on, start: slowTo, end: s.end, speed: 1 });
-      } else cuts.push({ ...base, start: s.start, end: s.end, speed: 1 });
+      // every shot at full speed, as it was played
+      cuts.push({ round: m.round, tag: m.tag, first: hook && si === 0, kicker: hook, pop: si === 0, flashIn: last && si === 0, flashOut: false, start: s.start, end: s.end, speed: 1 });
     });
   });
   if (cuts.length) cuts[cuts.length - 1].flashOut = true;
   return cuts;
 }
 
-/** How long the open plays (its slowed part runs longer). */
+/** How long the open plays. */
 export const teaserLength = (cuts: { start: number; end: number; speed: number }[]) => cuts.reduce((s, c) => s + (c.end - c.start) / c.speed, 0);
 
 /**

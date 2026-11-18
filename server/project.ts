@@ -21,7 +21,7 @@ import { buildAss } from './captions/ass.ts';
 import { fontMetrics, resolveFont } from './captions/fonts.ts';
 import { loopOrder, matchShortClips, matchShortKills, matchShortRounds, SHORT_GAP_S, SHORT_MIN_KILLS, sourceShortClips, sourceShortKills, sourceShortRounds } from './shorts/plan.ts';
 import { FEED_FADE_S, FEED_ROW, FEED_SHIFT_S, feedGoneAt, feedImageRect, feedOnScreen, holdKills, holdsFeed, feedMargin, feedStay, feedTextSize, feedTopPct, fitFeedScale, killfeedAss, slideFrom } from './shorts/killfeed.ts';
-import { placeTitle, TITLE_FONT, titleAss, titlePreset } from './shorts/title.ts';
+import { placeSubtitle, placeTitle, subtitleRoom, TITLE_FONT, titleAss, titleExtent, titlePreset } from './shorts/title.ts';
 import { WHOOSH_SOURCE, planTeaser, TEASER_TAG, teaserCuts, teaserLook, teaserText, type TeaserMoment } from './teaser.ts';
 import { grabFeedEntries } from './shorts/feedgrab.ts';
 import { buildStory, shortStoryFromClip, shortStoryFromMatch, type MatchStory, type ShortStory } from './titles/story.ts';
@@ -96,6 +96,7 @@ export function withDefaults(s: Partial<Settings>): Settings {
     shortKillfeed: { ...DEFAULT_SETTINGS.shortKillfeed, ...s.shortKillfeed },
     shortOverlay: { ...DEFAULT_SETTINGS.shortOverlay, ...s.shortOverlay },
     shortTitle: { ...DEFAULT_SETTINGS.shortTitle, ...s.shortTitle },
+    shortSubtitle: { ...DEFAULT_SETTINGS.shortSubtitle, ...s.shortSubtitle },
     // the open's first defaults ("COMING *UP*", 12 s) give way to today's (the label says it was never changed)
     teaser: {
       ...DEFAULT_SETTINGS.teaser,
@@ -514,7 +515,46 @@ export function baseShortClips(p: Project, round: number): Clip[] {
   return p.speech && p.settings.protectSpeech ? protectSpeech(clips, p.speech, { ...p.settings, mergeGap: SHORT_GAP_S }, p.video.duration) : clips;
 }
 
-export const shortClipsFor = (p: Project, s: Short): Clip[] => applyEdits(baseShortClips(p, s.round), s.edits);
+/**
+ * A short's footage before its own edits: a short made from a piece of the
+ * reel (right-click → Create short) is exactly that piece (in clips mode it may
+ * be brought back out to its clip's ends); a round's short, its round.
+ */
+export function shortBaseClips(p: Project, s: Short): Clip[] {
+  if (!s.range) return baseShortClips(p, s.round);
+  const [start, end] = s.range;
+  const src = clipsMode(p) ? sourceAt(p, start) : null;
+  const bounds: [number, number] | undefined = src ? [src.offset, src.offset + src.info.duration] : undefined;
+  return [{ round: s.round, start, end, momentIds: [], label: 'Piece', ...(bounds ? { bounds } : {}) }];
+}
+
+export const shortClipsFor = (p: Project, s: Short): Clip[] => applyEdits(shortBaseClips(p, s), s.edits);
+
+/** a piece short's kills: those in it, and those this close past its end (a kill's feed entry shows just after it) */
+const PIECE_KILL_MARGIN_S = 1;
+
+/** My kills for a short's kill feed (and its loop): its round's, or (a piece short) those inside its piece. */
+export function shortKillsFor(p: Project, s: Short): FeedKill[] {
+  const kills = shortKills(p, s.round);
+  if (!s.range) return kills;
+  const [start, end] = s.range;
+  return kills.filter((k) => k.at >= start - PIECE_KILL_MARGIN_S && k.at <= end + PIECE_KILL_MARGIN_S);
+}
+
+/** two pieces this close at both ends are the same piece */
+const SAME_PIECE_S = 0.05;
+
+/** The short of a piece of the reel (`range`, in the recording's / timeline's seconds), made on first use; no kill minimum. */
+export function createPieceShort(p: Project, round: number, range: [number, number]): Short {
+  const [start, end] = range;
+  if (!(end - start > 0.1)) throw new Error('That piece is too short for a short');
+  const existing = p.shorts?.find((s) => s.range && Math.abs(s.range[0] - start) < SAME_PIECE_S && Math.abs(s.range[1] - end) < SAME_PIECE_S);
+  if (existing) return existing;
+  const n = 1 + Math.max(0, ...(p.shorts ?? []).map((s) => Number(/^p(\d+)$/.exec(s.id)?.[1] ?? 0)));
+  const s: Short = { id: `p${n}`, round, range: [start, end], layout: fitLayout(loadSettings().shortLayout, p.video), edits: { ...NO_EDITS }, outputPath: null };
+  p.shorts = [...(p.shorts ?? []), s];
+  return s;
+}
 
 /** A clip made straight into a short, or one whose kill feed isn't read: all of it, one piece (cut it down in the short's editor). */
 function wholeClipShort(p: Project, round: number): Clip[] {
@@ -559,7 +599,8 @@ export const findShort = (p: Project, id: string) => p.shorts?.find((s) => s.id 
 
 /** The round's short, made on first use from the last layout used. */
 export function createShort(p: Project, round: number): Short {
-  const existing = p.shorts?.find((s) => s.round === round);
+  // the round's own short (not one made from a piece of it)
+  const existing = p.shorts?.find((s) => s.round === round && !s.range);
   if (existing) return existing;
   if (!shortRounds(p).includes(round)) throw new Error(`Round ${round} has fewer than ${SHORT_MIN_KILLS} kills`);
   const s: Short = { id: `r${round}`, round, layout: fitLayout(loadSettings().shortLayout, p.video), edits: { ...NO_EDITS }, outputPath: null };
@@ -568,7 +609,9 @@ export function createShort(p: Project, round: number): Short {
 }
 
 export function defaultShortPath(p: Project, s: Short, social = false) {
-  return defaultOutputPath(p).replace(/(_highlights|_captions|_edited)?\.mp4$/, `_short_r${s.round}${social ? '_social' : ''}.mp4`);
+  // a piece's short by its own id (several can come from one round)
+  const name = s.range ? s.id : `r${s.round}`;
+  return defaultOutputPath(p).replace(/(_highlights|_captions|_edited)?\.mp4$/, `_short_${name}${social ? '_social' : ''}.mp4`);
 }
 
 /** Where a short goes: its YouTube export (the recording's own quality), or its 1080p one for Instagram, TikTok and Facebook. */
@@ -596,7 +639,7 @@ export async function renderShort(p: Project, s: Short, onProgress?: (f: number)
   const lines = (p.transcript ?? []).filter((l) => !l.removed);
   const font = caps.enabled && lines.length ? resolveFont(caps.font) : '';
   const feed = p.settings.shortKillfeed;
-  const kills = feed.enabled ? shortKills(p, s.round) : [];
+  const kills = feed.enabled ? shortKillsFor(p, s) : [];
   const sortedKills = [...kills].sort((a, b) => a.at - b.at); // the order rows (and images) are in
   const shortLayout = fitLayout(s.layout, p.video);
   // where the gameplay starts: under the camera, or under the top safe band with no camera
@@ -618,7 +661,12 @@ export async function renderShort(p: Project, s: Short, onProgress?: (f: number)
   const badge = over.enabled && over.path && existsSync(over.path) ? imageSize(over.path) : null;
   const titleFont = titlePreset(p.settings.shortTitle.preset).font;
   // where the title goes: kept above the gameplay, that's where this short's gameplay starts
-  const titleStyle = placeTitle(s.title ?? '', p.settings.shortTitle, frame, fontMetrics(titleFont), seam);
+  // the subtitle: kept under the title, that's where the title ends (and a title kept above the gameplay leaves it room)
+  const subFont = titlePreset(p.settings.shortSubtitle.preset).font;
+  const room = subtitleRoom(s.subtitle ?? '', p.settings.shortSubtitle, frame, fontMetrics(subFont));
+  const titleStyle = placeTitle(s.title ?? '', p.settings.shortTitle, frame, fontMetrics(titleFont), seam, room);
+  const titleBottom = titleExtent(s.title ?? '', titleStyle, frame, fontMetrics(titleFont))?.bottom ?? null;
+  const subtitleStyle = placeSubtitle(s.subtitle ?? '', p.settings.shortSubtitle, frame, fontMetrics(subFont), titleBottom);
   const outPath = shortOutputPath(p, s, social);
   await renderReel(
     {
@@ -630,8 +678,9 @@ export async function renderShort(p: Project, s: Short, onProgress?: (f: number)
       captions: (c) => [
         kills.length ? killfeedAss(onScreen(c).kills, onScreen(c).clip, frame, feedTop, (i) => !images[i], feedScale, feed.align, feedSide, onScreen(c).stay) : null,
         font ? buildAss(lines, c, frame, caps, font) : null,
-        // the title over everything
+        // the title and its subtitle over everything
         s.title?.trim() ? titleAss(s.title, titleStyle, c.end - c.start, frame, resolveFont(titleFont), fontMetrics(titleFont)) : null,
+        s.subtitle?.trim() ? titleAss(s.subtitle, subtitleStyle, c.end - c.start, frame, resolveFont(subFont), fontMetrics(subFont)) : null,
       ],
       sourceOf: clipsMode(p) ? (c) => sourceAt(p, c.start) : undefined,
       frame: {
@@ -666,7 +715,7 @@ export async function renderShort(p: Project, s: Short, onProgress?: (f: number)
 /** The short's pieces in loop order (see loopOrder), or null when it doesn't loop (off, or no kill left to cut after). */
 export function shortLoopOrder(p: Project, s: Short, clips = shortClipsFor(p, s)): Clip[] | null {
   const l = p.settings.shortLoop;
-  return l.enabled ? loopOrder(clips, shortKills(p, s.round), l.after) : null;
+  return l.enabled ? loopOrder(clips, shortKillsFor(p, s), l.after) : null;
 }
 
 /** Where an opening-only test render goes (next to the highlight video). */

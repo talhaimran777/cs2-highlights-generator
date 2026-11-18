@@ -1,12 +1,40 @@
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { Decompress } from 'fzstd';
 import { repairDemo } from './repair.ts';
 import type { BombEvent, CombatEvent, Kill, MatchData, Player, Round, RoundIntro, Side, UtilityKind, UtilityThrow } from '../types.ts';
 
 const require = createRequire(import.meta.url);
-const dp = require('@laihoe/demoparser2') as typeof import('@laihoe/demoparser2');
+
+/**
+ * demoparser2 built from its source (scripts/build-demoparser.sh), used over
+ * the npm one when it's there: a fix that's made upstream but not released yet
+ * (the 11 Nov 2026 CS2 update) works today. Delete the folder to go back.
+ */
+const LOCAL_PARSER_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'vendor', 'demoparser2');
+const LOCAL_PARSER = join(LOCAL_PARSER_DIR, 'demoparser2.win32-x64.node');
+const local = process.platform === 'win32' && existsSync(LOCAL_PARSER);
+const dp = (local ? require(LOCAL_PARSER) : require('@laihoe/demoparser2')) as typeof import('@laihoe/demoparser2');
+
+/** Which demoparser2 reads demos: the npm version, or the local build (its commit). */
+export function parserVersion(): string {
+  if (local) {
+    try {
+      const b = JSON.parse(readFileSync(join(LOCAL_PARSER_DIR, 'build.json'), 'utf8')) as { commit?: string };
+      return `local build of ${b.commit ? b.commit.slice(0, 7) : 'main'}`;
+    } catch {
+      return 'local build';
+    }
+  }
+  try {
+    return require('@laihoe/demoparser2/package.json').version as string;
+  } catch {
+    return 'installed';
+  }
+}
 
 export const CS2_TICKRATE = 64;
 
@@ -70,8 +98,45 @@ export function deathVictim(e: Row): { id: string; name: string; side: Side | nu
   return { id: `bot:${e.tick}`, name: 'BOT', side: killerSide ? (killerSide === 'T' ? 'CT' : 'T') : null };
 }
 
+/**
+ * The CS2 update of 11 Nov 2026 (patch 14197) changed how demos store some
+ * fields; demoparser2 up to 0.42.0 loses its place in them and stops with one
+ * of these. Fixed upstream (LaihoE/demoparser#375), not yet released.
+ */
+const NEWER_DEMO_ERRORS = /EntityNotFound|IllegalPathOp|FieldNoDecoder/;
+export const FIRST_UNREADABLE_PATCH = 14197;
+
+/** A parser error explained: a demo too new for the installed parser says so (with its patch), anything else as it was. */
+export function explainParseError(e: unknown, patch: number | null): Error {
+  const msg = String((e as Error)?.message ?? e);
+  if (!NEWER_DEMO_ERRORS.test(msg)) return e instanceof Error ? e : new Error(msg);
+  const version = parserVersion();
+  return new Error(
+    patch !== null && patch >= FIRST_UNREADABLE_PATCH
+      ? `This demo is from CS2 patch ${patch} (the 11 November update), which the demo parser (demoparser2 ${version}) can't read yet (${msg}). ` +
+          'The fix is made upstream (LaihoE/demoparser#375) but not released; update demoparser2 once a newer version is out.'
+      : `The demo parser (demoparser2 ${version}) couldn't read this demo (${msg}). If it's from a recent CS2 update, a newer demoparser2 may read it; otherwise the file may be damaged.`,
+  );
+}
+
 export function parseDemo(demoPath: string, mySteamId?: string): MatchData {
   const buf = loadDemo(demoPath);
+  try {
+    return parseRepairing(demoPath, buf, mySteamId);
+  } catch (e) {
+    const patch = (() => {
+      try {
+        const p = Number((dp.parseHeader(buf) as Row).patch_version);
+        return Number.isFinite(p) ? p : null;
+      } catch {
+        return null;
+      }
+    })();
+    throw explainParseError(e, patch);
+  }
+}
+
+function parseRepairing(demoPath: string, buf: Buffer, mySteamId?: string): MatchData {
   try {
     return parseBuffer(demoPath, buf, mySteamId);
   } catch (e) {

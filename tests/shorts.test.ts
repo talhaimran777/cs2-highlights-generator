@@ -8,10 +8,10 @@ import { cleanEntry, findRedBoxes, grabFeedEntries, newBoxes, type Box } from '.
 import { readFileSync } from 'node:fs';
 import { bandAspects, bandHeights, DEFAULT_SAFE_BOTTOM, fitLayout, gameplayTop, hasCamera, layoutBands, pipRect, webcamMode, overlayRect, resizeRect, safeBottom, shortFrame } from '../server/shorts/layout.ts';
 import { shortGraph } from '../server/shorts/render.ts';
-import { ABOVE_GAMEPLAY_GAP, lineWidth, placeTitle, TITLE_PRESETS, titleAss, titleBoxes, titlePreset, titleWarnings, titleWords, wrapTitle } from '../server/shorts/title.ts';
+import { ABOVE_GAMEPLAY_GAP, lineWidth, placeSubtitle, placeTitle, subtitleRoom, TITLE_PRESETS, titleAss, titleBoxes, titleExtent, titlePreset, titleWarnings, titleWords, UNDER_TITLE_GAP, wrapTitle } from '../server/shorts/title.ts';
 import { fontFile, fontMetrics } from '../server/captions/fonts.ts';
 import { overlayGraph, renderReel, SOCIAL, socialEncodeArgs, socialFps, socialInfo } from '../server/edit/render.ts';
-import { baseShortClips, readsKillfeed, shortKills, shortRounds, socialFrame, type Project } from '../server/project.ts';
+import { baseShortClips, createPieceShort, createShort, defaultShortPath, readsKillfeed, shortBaseClips, shortKills, shortKillsFor, shortRounds, socialFrame, type Project } from '../server/project.ts';
 import { clipMoments, planSourceClips } from '../server/clips/moments.ts';
 import { applyEdits } from '../server/edit/edits.ts';
 import { buildAss } from '../server/captions/ass.ts';
@@ -582,6 +582,55 @@ describe("a short's title", () => {
   });
 });
 
+describe('a short made from a piece of the reel (right-click → Create short)', () => {
+  // clips mode: two clips back to back, the second read (two kills at 40 s and 55 s of the timeline)
+  const a = { id: 'a', path: 'a.mp4', name: 'heist', info: { ...info, duration: 30 }, offset: 0, analysis: null };
+  const b = { id: 'b', path: 'b.mp4', name: 'chase', info: { ...info, duration: 30 }, offset: 30, analysis: null };
+  const fresh = () => ({ mode: 'clips', readKillfeed: false, sources: [a, b], settings: DEFAULT_SETTINGS, video: { ...info, duration: 60 }, speech: null, moments: [], shorts: [] }) as unknown as Project;
+
+  it('is exactly that piece; the same piece again is the same short; ids never clash with a round short', () => {
+    const p = fresh();
+    const one = createPieceShort(p, 2, [35, 42]);
+    expect(one).toMatchObject({ id: 'p1', round: 2, range: [35, 42] });
+    expect(createPieceShort(p, 2, [35.01, 41.99])).toBe(one);
+    expect(createPieceShort(p, 2, [44, 50]).id).toBe('p2');
+    // footage: just the piece, which can be brought back out to its clip's ends (clips mode)
+    expect(shortBaseClips(p, one)).toEqual([{ round: 2, start: 35, end: 42, momentIds: [], label: 'Piece', bounds: [30, 60] }]);
+    // the round's own short is still its own (not taken for a piece of it), with its usual id and footage
+    const round = createShort(p, 2);
+    expect(round.id).toBe('r2');
+    expect(shortBaseClips(p, round)).toEqual(baseShortClips(p, 2));
+    // a piece too short is refused
+    expect(() => createPieceShort(p, 1, [5, 5.05])).toThrow();
+  });
+
+  it('its kill feed has only the kills in it (and a second either side)', () => {
+    // a demo match: round 3 runs 0-90 s, my kills at 10, 20.5, 25, 31.8 and 40 s (the recording starts with the demo)
+    const t = 64;
+    const kill = (sec: number) => ({
+      tick: sec * t, round: 3, attacker: 'me', attackerName: 'me', attackerSide: 'T', victim: `e${sec}`, victimName: 'e', victimSide: 'CT',
+      assister: null, assisterName: '', flashAssist: false, weapon: 'ak47', headshot: false, wallbang: false, noscope: false, throughSmoke: false, attackerBlind: false,
+    });
+    const match = {
+      demoPath: '', map: 'de_mirage', tickrate: t, players: [], bombs: [], combat: [], kills: [10, 20.5, 25, 31.8, 40].map(kill),
+      rounds: [{ num: 3, startTick: 0, endTick: 90 * t, winner: 'T', reason: 't_win', roster: {}, score: { us: 0, them: 0 } }],
+    };
+    const sync = { tickrate: t, offset: 0, scale: 1, roundOffsets: {}, method: 'manual', inliers: 1, rmsError: 0, confident: true };
+    const p = { ...fresh(), mode: 'match', readKillfeed: undefined, direct: false, match, sync, settings: { ...DEFAULT_SETTINGS, steamId: 'me' } } as unknown as Project;
+    // the piece 21.5-31 s: 20.5 and 31.8 are inside the 1 s margin, 10 and 40 aren't
+    expect(shortKillsFor(p, { id: 'p1', round: 3, range: [21.5, 31] } as never).map((k) => k.at)).toEqual([20.5, 25, 31.8]);
+    // the round's own short: every kill of the round
+    expect(shortKillsFor(p, { id: 'r3', round: 3 } as never)).toHaveLength(5);
+  });
+
+  it('its own file name, so two pieces of a round never overwrite each other', () => {
+    const p = { ...fresh(), mode: 'match', videoPath: 'C:/rec/match.mp4', outputPath: null } as unknown as Project;
+    expect(defaultShortPath(p, { id: 'p1', round: 3, range: [1, 2] } as never)).toMatch(/_short_p1\.mp4$/);
+    expect(defaultShortPath(p, { id: 'r3', round: 3 } as never)).toMatch(/_short_r3\.mp4$/);
+    expect(defaultShortPath(p, { id: 'p1', round: 3, range: [1, 2] } as never, true)).toMatch(/_short_p1_social\.mp4$/);
+  });
+});
+
 describe('a clip made straight into a short', () => {
   const src = { id: 'a', path: 'c.mp4', name: 'clutch', info: { ...info, duration: 42 }, offset: 0, analysis: null };
   const p = { mode: 'clips', direct: true, sources: [src], settings: DEFAULT_SETTINGS, video: src.info, speech: null } as unknown as Project;
@@ -659,6 +708,49 @@ describe('a short for Instagram, TikTok and Facebook', () => {
     const thirty = socialEncodeArgs({ ...info, fps: '30/1' }, true);
     expect([at(thirty, '-b:v'), at(thirty, '-maxrate'), at(thirty, '-g')]).toEqual(['10M', '14M', '60']);
     expect(thirty).not.toContain('-c:a'); // no sound, no audio options
+  });
+});
+
+describe("a short's subtitle", () => {
+  const frame = { width: 1080, height: 1920 };
+  const font = { scale: 1, width: (t: string) => t.length * 0.5 };
+  const title = { preset: 'bold', sizePct: 5, positionPct: 10 };
+  const sub = { ...DEFAULT_SETTINGS.shortSubtitle };
+
+  it('kept under the title: its top just below the title’s last line, however many lines the title has', () => {
+    for (const text of ['ace', 'ace\non ancient']) {
+      const bottom = titleExtent(text, title, frame, font)!.bottom;
+      const placed = placeSubtitle('1v3 on a site', sub, frame, font, bottom);
+      const e = titleExtent('1v3 on a site', placed, frame, font)!;
+      expect(e.top).toBeCloseTo(bottom + 1920 * UNDER_TITLE_GAP, -1);
+    }
+  });
+
+  it('a title kept above the gameplay leaves room for it: the two sit above the gameplay together', () => {
+    const above = { ...title, aboveGameplay: true };
+    const room = subtitleRoom('1v3 on a site', sub, frame, font);
+    expect(room).toBeGreaterThan(0);
+    const t = placeTitle('ace', above, frame, font, 0.35, room);
+    const placed = placeSubtitle('1v3 on a site', sub, frame, font, titleExtent('ace', t, frame, font)!.bottom);
+    const e = titleExtent('1v3 on a site', placed, frame, font)!;
+    expect(e.bottom / 1920).toBeCloseTo(0.35 - ABOVE_GAMEPLAY_GAP, 2);
+    // no subtitle, or one placed by hand: no room kept
+    expect(subtitleRoom('', sub, frame, font)).toBe(0);
+    expect(subtitleRoom('x', { ...sub, underTitle: false }, frame, font)).toBe(0);
+  });
+
+  it('no title, or placed by hand: where it was put', () => {
+    expect(placeSubtitle('x', sub, frame, font, null)).toBe(sub);
+    const byHand = { ...sub, underTitle: false, positionPct: 55 };
+    expect(placeSubtitle('x', byHand, frame, font, 500)).toBe(byHand);
+    expect(titleExtent(' ', title, frame, font)).toBeNull();
+  });
+
+  it('defaults: smaller than the title, in the White Box, under the title', () => {
+    expect(sub).toMatchObject({ preset: 'box', underTitle: true });
+    expect(sub.sizePct).toBeLessThan(DEFAULT_SETTINGS.shortTitle.sizePct);
+    // drawn with the same presets as the title
+    expect(titleAss('*clutch* on b', sub, 5, frame, 'Anton', font)).toContain('{\\c&H3A22E3&}CLUTCH');
   });
 });
 

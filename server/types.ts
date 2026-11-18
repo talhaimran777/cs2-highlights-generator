@@ -259,12 +259,20 @@ export interface Short {
   round: number;
   layout: ShortLayout;
   edits: Edits;
+  /**
+   * made from a piece of the reel (the editor's right-click → Create short): its
+   * span in the recording's (clips mode: the timeline's) seconds; `round` is the
+   * round it's in. Missing: the short of its whole round.
+   */
+  range?: [number, number];
   /** the YouTube export: the recording's own quality */
   outputPath: string | null;
   /** the export for Instagram, TikTok and Facebook: 1080p, made to survive their re-encoding */
   socialOutputPath?: string | null;
   /** shown over the whole short (what it's about); lines break where it has a newline */
   title?: string;
+  /** a second, smaller line under the title (the context, the setup), its own style; lines break where it has a newline */
+  subtitle?: string;
   /** YouTube Shorts titles and thumbnail text, written by Claude from the round's story */
   titles?: ShortTitles | null;
 }
@@ -411,6 +419,8 @@ export interface Settings {
   /** a short's title (its text is per short): one of the title presets, its size and where its top is, as % of the frame height */
   /** aboveGameplay: kept just above the gameplay (shorts/title.ts placeTitle), whatever positionPct says */
   shortTitle: { preset: string; sizePct: number; positionPct: number; lineHeight: number; wordSpacing: number; aboveGameplay: boolean };
+  /** a short's subtitle (its text is per short), styled like the title; underTitle: kept just under the title (shorts/title.ts placeSubtitle), whatever positionPct says */
+  shortSubtitle: { preset: string; sizePct: number; positionPct: number; lineHeight: number; wordSpacing: number; underTitle: boolean };
   /** who the creator is (role, rank, style, catchphrases, audience), for Claude's YouTube titles; the same for every match */
   creatorProfile: string;
 }
@@ -460,5 +470,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // TEYE's look: Bold White, big enough for a phone, a third of the way down
   // kept just above the gameplay: the same place in every short, clear of the crosshair
   shortTitle: { preset: 'bold', sizePct: 6.5, positionPct: 32, lineHeight: 0.85, wordSpacing: 1, aboveGameplay: true },
+  // smaller, in the White Box, just under the title
+  shortSubtitle: { preset: 'box', sizePct: 3.6, positionPct: 40, lineHeight: 0.95, wordSpacing: 1, underTitle: true },
   creatorProfile: '',
 };
