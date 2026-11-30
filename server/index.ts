@@ -94,6 +94,7 @@ function cleanEdits(p: Project, edits: Edits): Edits {
     cuts: normalizeCuts((edits.cuts ?? []).map(([a, b]) => [inside(a), inside(b)])),
     splits: [...new Set((edits.splits ?? []).map(inside))].sort((a, b) => a - b),
     adds: normalizeCuts((edits.adds ?? []).map(([a, b]) => [inside(a), inside(b)])),
+    joins: normalizeCuts((edits.joins ?? []).map(([a, b]) => [inside(a), inside(b)])),
   };
 }
 
@@ -335,10 +336,18 @@ app.patch<{
     removeCaptions?: Record<string, boolean>;
     edits?: Edits;
     outputPath?: string;
+    /** clips mode: the clip numbers in the order they play; [] = as recorded */
+    clipOrder?: number[];
   };
 }>('/api/projects/:id', async (req) => {
   const p = load(req.params.id);
-  const { steamId, settings, moments, outputPath, captions, removeCaptions, edits } = req.body;
+  const { steamId, settings, moments, outputPath, captions, removeCaptions, edits, clipOrder } = req.body;
+  if (clipOrder) {
+    const n = p.sources?.length ?? 0;
+    const order = [...new Set(clipOrder.map(Number))].filter((r) => Number.isInteger(r) && r >= 1 && r <= n);
+    // the recording's own order needs nothing saved
+    p.clipOrder = order.every((r, i) => r === i + 1) ? undefined : order;
+  }
   for (const [id, text] of Object.entries(captions ?? {})) editCaption(p, id, text);
   for (const [id, removed] of Object.entries(removeCaptions ?? {})) {
     const line = p.transcript?.find((l) => l.id === id);

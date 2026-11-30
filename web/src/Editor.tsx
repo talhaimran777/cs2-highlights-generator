@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, fmtTime, locator, type Clip, type Edits, type Located, type Moment, type ProjectView } from './api.ts';
-import { applyEdits, subtractRange } from '../../server/edit/edits.ts';
+import { api, fmtTime, locator, type Clip, type Edits, type Locate, type Moment, type ProjectView } from './api.ts';
+import { applyEdits, combineEdits, orderClips, subtractRange } from '../../server/edit/edits.ts';
 import { buildSegments, parseFps, PlayerControls, ReelStage, segIndexAt, useReelPlayer, type ReelPlayer, type Segment } from './reel.tsx';
 
 type Update = (fn: () => Promise<ProjectView>) => Promise<void>;
@@ -76,6 +76,7 @@ export function Editor({ p, update, onNext, nextLabel }: { p: ProjectView; updat
       )}
       stage={(player, badge) => <ReelStage player={player}>{badge}</ReelStage>}
       pieceMenu={pieceMenu}
+      order={p.clipOrder}
     />
   );
 }
@@ -90,7 +91,7 @@ export interface TimelineEditorProps {
   onSave: (e: Edits) => void;
   video: { fps: string; duration: number };
   moments: Moment[];
-  locate: (t: number) => Located;
+  locate: Locate;
   title: string;
   /** what's being cut, for the length line ("Reel") */
   what: string;
@@ -102,6 +103,8 @@ export interface TimelineEditorProps {
   stage: (player: ReelPlayer, badge: ReactNode) => ReactNode;
   /** what a right-click on a piece offers (none: no menu); `flush` saves pending edits first */
   pieceMenu?: (segment: Segment, flush: () => void) => PieceMenuItem[];
+  /** clips mode: the clip numbers in the order they play (see orderClips) */
+  order?: number[];
 }
 
 export interface PieceMenuItem {
@@ -112,7 +115,7 @@ export interface PieceMenuItem {
 }
 
 /** The timeline editor, for any set of pieces (the reel, or a short). */
-export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, moments, locate, title, what, empty, actions, stage, pieceMenu }: TimelineEditorProps) {
+export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, moments, locate, title, what, empty, actions, stage, pieceMenu, order }: TimelineEditorProps) {
   // --- edits + undo -------------------------------------------------------
   const [edits, setEdits] = useState<Edits>(initialEdits);
   const [history, setHistory] = useState<{ past: Edits[]; future: Edits[] }>({ past: [], future: [] });
@@ -155,8 +158,10 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
 
   // --- reel model ---------------------------------------------------------
   // keyed on the content, so a server refresh with the same clips doesn't re-seek playback
-  const sig = JSON.stringify([baseClips.map((c) => [c.start, c.end, c.round]), edits]);
-  const segments = useMemo(() => buildSegments(applyEdits(baseClips, edits), edits.splits), [sig]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sig = JSON.stringify([baseClips.map((c) => [c.start, c.end, c.round]), edits, order]);
+  const segments = useMemo(() => buildSegments(orderClips(applyEdits(baseClips, edits), order), edits.splits), [sig]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the pieces in recording order (the reel's order differs once clips are reordered)
+  const byRec = useMemo(() => [...segments].sort((a, b) => a.recStart - b.recStart), [segments]);
   const baseTotal = useMemo(() => baseClips.reduce((s, c) => s + c.end - c.start, 0), [baseClips]);
   const fps = parseFps(video.fps);
   const kindOf = useMemo(() => new Map<string, Moment['kind']>(moments.map((m) => [m.id, m.kind])), [moments]);
@@ -166,8 +171,23 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
   const { time, playing, total, seekTo, togglePlay } = player;
 
   // --- edit operations (all in recording time) ----------------------------
-  const [selected, setSelected] = useState<number | null>(null); // recStart of the selected segment
-  const selIdx = selected === null ? -1 : segments.findIndex((s) => Math.abs(s.recStart - selected) < 1e-3);
+  // the selection: the pieces from one to another (by recStart, so it survives re-renders); null = none
+  const [sel, setSel] = useState<{ anchor: number; end: number } | null>(null);
+  const setSelected = (rec: number | null) => setSel(rec === null ? null : { anchor: rec, end: rec });
+  const idxOf = (rec: number) => segments.findIndex((s) => Math.abs(s.recStart - rec) < 1e-3);
+  const [selFrom, selTo] = (() => {
+    if (!sel) return [-1, -1];
+    const a = idxOf(sel.anchor);
+    const b = idxOf(sel.end);
+    return a < 0 || b < 0 ? [-1, -1] : [Math.min(a, b), Math.max(a, b)];
+  })();
+  const selIdx = selFrom; // the first selected piece
+  const isSel = (i: number) => selFrom >= 0 && i >= selFrom && i <= selTo;
+  const selCount = selFrom < 0 ? 0 : selTo - selFrom + 1;
+  // only pieces that follow one another in the recording (in that order) make one continuous piece
+  const picked = selFrom < 0 ? [] : segments.slice(selFrom, selTo + 1);
+  const recFollows = picked.length > 0 && picked.every((s, j) => byRec[byRec.indexOf(picked[0]) + j] === s);
+  const canCombine = selCount >= 2 && recFollows;
   const at = () => {
     const segs = segments;
     const i = segIndexAt(segs, player.timeRef.current);
@@ -193,10 +213,18 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
     commit({ ...edits, cuts: [...edits.cuts, [x.rec, x.s.recEnd]] });
   };
   const deleteSelected = () => {
-    const s = segments[selIdx];
-    if (!s) return;
+    const picked = segments.slice(selFrom, selTo + 1);
+    if (selFrom < 0 || picked.length === 0) return;
     setSelected(null);
-    commit({ ...edits, cuts: [...edits.cuts, [s.recStart, s.recEnd]] }, s.reelStart);
+    commit({ ...edits, cuts: [...edits.cuts, ...picked.map((s): [number, number] => [s.recStart, s.recEnd])] }, picked[0].reelStart);
+  };
+  /** J: the selected pieces become one continuous piece (the footage cut between them comes back). */
+  const combineSelected = () => {
+    if (!canCombine) return;
+    const first = segments[selFrom];
+    const last = segments[selTo];
+    setSelected(first.recStart);
+    commit(combineEdits(edits, first.recStart, last.recEnd), first.reelStart);
   };
   const reset = () => commit({ cuts: [], splits: [], adds: [] });
 
@@ -206,9 +234,11 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
     const s = segments[i];
     // in clips mode a piece can't grow past the end of the clip file it comes from
     const [lo, hi] = s.clip.bounds ?? [0, video.duration];
+    // nor into the pieces next to it in the recording (not always its neighbours on the timeline)
+    const k = byRec.indexOf(s);
     return side === 'start'
-      ? { min: Math.max(lo, segments[i - 1]?.recEnd ?? 0), max: s.recEnd - MIN_PIECE_S }
-      : { min: s.recStart + MIN_PIECE_S, max: Math.min(hi, segments[i + 1]?.recStart ?? video.duration) };
+      ? { min: Math.max(lo, byRec[k - 1]?.recEnd ?? 0), max: s.recEnd - MIN_PIECE_S }
+      : { min: s.recStart + MIN_PIECE_S, max: Math.min(hi, byRec[k + 1]?.recStart ?? video.duration) };
   };
   const onEdgeDown = (e: React.PointerEvent, i: number, side: 'start' | 'end') => {
     if (e.button !== 0) return;
@@ -356,21 +386,39 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
     }
   }, [peaks, segments, scrollLeft, zoom, viewW, total]);
 
-  // click / drag on the ruler or track scrubs; clicking a segment selects it
+  // click / drag on the ruler scrubs. On the pieces: a click selects one, Shift+click
+  // extends the selection, and a drag selects every piece it runs across.
   const inner = useRef<HTMLDivElement>(null);
-  const scrubbing = useRef(false);
+  const pointer = useRef<'scrub' | 'select' | null>(null);
   const timeAt = (clientX: number) => (clientX - inner.current!.getBoundingClientRect().left) / zoom;
+  const pieceAt = (t: number) => segments[segIndexAt(segments, Math.min(Math.max(0, t), total - 1e-6))];
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    scrubbing.current = true;
     const t = timeAt(e.clientX);
-    seekTo(t);
-    const onTrack = (e.target as HTMLElement).closest('.tl-track');
-    setSelected(onTrack && t < total ? segments[segIndexAt(segments, t)].recStart : null);
+    const onTrack = (e.target as HTMLElement).closest('.tl-track') && t < total && segments.length > 0;
+    if (!onTrack) {
+      pointer.current = 'scrub';
+      seekTo(t);
+      setSelected(null);
+      return;
+    }
+    pointer.current = 'select';
+    const rec = pieceAt(t).recStart;
+    if (e.shiftKey && sel) setSel({ ...sel, end: rec });
+    else {
+      seekTo(t);
+      setSelected(rec);
+    }
   };
-  const onPointerMove = (e: React.PointerEvent) => scrubbing.current && seekTo(timeAt(e.clientX));
-  const onPointerUp = () => (scrubbing.current = false);
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (pointer.current === 'scrub') seekTo(timeAt(e.clientX));
+    else if (pointer.current === 'select' && sel) {
+      const rec = pieceAt(timeAt(e.clientX)).recStart;
+      if (rec !== sel.end) setSel({ ...sel, end: rec });
+    }
+  };
+  const onPointerUp = () => (pointer.current = null);
 
   const tickStep = TICK_STEPS.find((s) => s * zoom >= 80) ?? 3600;
   const ticks: number[] = [];
@@ -398,6 +446,8 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
     if (k === 'q') return run(trimLeft);
     if (k === 'w') return run(trimRight);
     if (k === 'delete' || k === 'backspace') return run(deleteSelected);
+    if (k === 'j') return run(combineSelected);
+    if (k === 'escape' && sel) return run(() => setSelected(null));
     if (k === 'arrowleft') return run(() => seekTo(player.timeRef.current - (e.shiftKey ? 1 : 1 / fps)));
     if (k === 'arrowright') return run(() => seekTo(player.timeRef.current + (e.shiftKey ? 1 : 1 / fps)));
     if (k === 'arrowup') return run(() => jumpEdit(-1));
@@ -501,8 +551,20 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
         <button className="btn btn-sm" onClick={trimRight} title="W">
           Cut right
         </button>
+        <button
+          className="btn btn-sm"
+          disabled={!canCombine}
+          onClick={combineSelected}
+          title={
+            selCount >= 2 && !recFollows
+              ? "These pieces don't follow one another in the recording (the clips were reordered), so they can't be one piece"
+              : 'J: make the selected pieces one piece (drag across pieces to select them)'
+          }
+        >
+          Combine
+        </button>
         <button className="btn btn-sm" disabled={selIdx < 0} onClick={deleteSelected} title="Delete">
-          Delete piece
+          {selCount > 1 ? `Delete ${selCount} pieces` : 'Delete piece'}
         </button>
         <button className="btn btn-sm" onClick={() => setPps(zoom / 1.5)} title="−">
           −
@@ -551,7 +613,7 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
               return (
                 <div
                   key={`${s.recStart}`}
-                  className={`tl-seg kind-${kind} ${i === selIdx ? 'selected' : ''} ${d ? 'dragging' : ''}`}
+                  className={`tl-seg kind-${kind} ${isSel(i) ? 'selected' : ''} ${d ? 'dragging' : ''}`}
                   style={{ left: left * zoom, width: Math.max(1, width * zoom) }}
                   title={`${label(s.clip)} · ${fmtTime(s.reelEnd - s.reelStart)}${pieceMenu ? ' · right-click for more' : ''}`}
                   onContextMenu={(e) => onSegMenu(e, s)}
@@ -598,7 +660,8 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
             right-click a piece: make a short of it ·{' '}
           </>
         )}
-        <kbd>Space</kbd> play · <kbd>M</kbd> mute · <kbd>Shift</kbd>+<kbd>&gt;</kbd>/<kbd>&lt;</kbd> speed ·<kbd>Q</kbd> cut left of playhead · <kbd>W</kbd> cut right · <kbd>S</kbd> split · <kbd>Del</kbd> delete selected piece · drag a piece's edge to trim it, or out to bring back cut footage
+        <kbd>Space</kbd> play · <kbd>M</kbd> mute · <kbd>Shift</kbd>+<kbd>&gt;</kbd>/<kbd>&lt;</kbd> speed ·<kbd>Q</kbd> cut left of playhead · <kbd>W</kbd> cut right · <kbd>S</kbd> split · drag across pieces (or Shift+click) to select several · <kbd>J</kbd> combine them into one ·{' '}
+        <kbd>Del</kbd> delete selected · drag a piece's edge to trim it, or out to bring back cut footage
         · <kbd>Ctrl+Z</kbd> undo · <kbd>←</kbd>/<kbd>→</kbd> frame (Shift: 1 s) · <kbd>↑</kbd>/<kbd>↓</kbd> edit points · <kbd>Ctrl</kbd>+wheel zoom ·{' '}
         <kbd>\</kbd> fit
       </div>

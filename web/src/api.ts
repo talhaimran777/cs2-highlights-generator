@@ -18,6 +18,8 @@ export interface ProjectView {
   readKillfeed?: boolean;
   /** clips mode: the clips, in timeline order */
   sources?: Source[];
+  /** clips mode: the clip numbers in the order they play (missing = as recorded) */
+  clipOrder?: number[];
   analyzeJob: Job | null;
   /** clips can be read (an Anthropic key is set) */
   readerAvailable: boolean;
@@ -199,14 +201,19 @@ export interface Located {
   offset: number;
 }
 
+/** Which file plays a timeline time; `starts`: in clips mode, where each clip file starts on the timeline. */
+export type Locate = ((t: number) => Located) & { starts?: number[] };
+
 /** The project's media for a timeline time: the recording, or in clips mode the clip playing then. */
-export function locator(p: Pick<ProjectView, 'id' | 'sources'>) {
+export function locator(p: Pick<ProjectView, 'id' | 'sources'>): Locate {
   const whole = { src: `/api/projects/${p.id}/media`, offset: 0 };
   const sources = p.sources ?? [];
-  return (t: number): Located => {
+  const locate: Locate = (t: number): Located => {
     const s = sources.filter((x) => x.offset <= t + 1e-6).at(-1) ?? sources[0];
     return s ? { src: `/api/projects/${p.id}/media?source=${s.id}`, offset: s.offset } : whole;
   };
+  locate.starts = sources.map((s) => s.offset);
+  return locate;
 }
 
 export function fmtTime(sec: number) {

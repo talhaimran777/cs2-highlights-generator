@@ -6,7 +6,7 @@ import { buildMoments } from './demo/moments.ts';
 import { detectKillfeed } from './sync/killfeed.ts';
 import { fitSync, type Anchor } from './sync/align.ts';
 import { planClips, protectSpeech, roundCardText } from './edit/plan.ts';
-import { applyEdits } from './edit/edits.ts';
+import { applyEdits, orderClips, splitAtFiles } from './edit/edits.ts';
 import { encodeArgs, renderReel, SOCIAL, type Bookend } from './edit/render.ts';
 import { bumperFile, bumperSeconds, reelTarget, type BumperKind } from './branding/bumper.ts';
 import { imageSize, probe, runFfmpeg, type VideoInfo } from './util/ffmpeg.ts';
@@ -57,6 +57,8 @@ export interface Project {
   /** clips mode: CS2 clips whose kill feed Claude reads (see readsKillfeed); missing = read */
   readKillfeed?: boolean;
   sources?: Source[];
+  /** clips mode: the order the clips play in the video (clip numbers, dragged on the Highlights step); missing = as recorded */
+  clipOrder?: number[];
   name: string;
   createdAt: string;
   videoPath: string;
@@ -223,6 +225,10 @@ function placeSources(p: Project, sources: Source[]) {
   });
   p.video = { ...p.sources[0].info, duration: offset };
 }
+
+/** Clips as the export reads them: in clips mode, a piece combined across clip files cut back into one part per file. */
+export const forRender = (p: Project, clips: Clip[]): Clip[] =>
+  clipsMode(p) ? splitAtFiles(clips, (p.sources ?? []).map((s) => s.offset)) : clips;
 
 /** The clip playing at a timeline time. */
 export function sourceAt(p: Project, t: number): Source {
@@ -394,8 +400,8 @@ export function baseClipsFor(p: Project): Clip[] {
   return planClips(p.moments, p.sync, p.settings, p.video.duration, p.speech);
 }
 
-/** What gets rendered: the planned clips minus the editor's cuts. */
-export const clipsFor = (p: Project): Clip[] => applyEdits(baseClipsFor(p), p.edits);
+/** What gets rendered: the planned clips minus the editor's cuts, in the order they play. */
+export const clipsFor = (p: Project): Clip[] => orderClips(applyEdits(baseClipsFor(p), p.edits), p.clipOrder);
 
 export const editsOf = (p: Project): Edits => p.edits ?? NO_EDITS;
 
@@ -523,8 +529,10 @@ export function baseShortClips(p: Project, round: number): Clip[] {
 export function shortBaseClips(p: Project, s: Short): Clip[] {
   if (!s.range) return baseShortClips(p, s.round);
   const [start, end] = s.range;
+  // clips mode: the clip files it covers (a piece combined across clips covers more than one)
   const src = clipsMode(p) ? sourceAt(p, start) : null;
-  const bounds: [number, number] | undefined = src ? [src.offset, src.offset + src.info.duration] : undefined;
+  const last = clipsMode(p) ? sourceAt(p, Math.max(start, end - 1e-3)) : null;
+  const bounds: [number, number] | undefined = src && last ? [src.offset, last.offset + last.info.duration] : undefined;
   return [{ round: s.round, start, end, momentIds: [], label: 'Piece', ...(bounds ? { bounds } : {}) }];
 }
 
@@ -631,7 +639,7 @@ export async function renderShort(p: Project, s: Short, onProgress?: (f: number)
   if (edited.length === 0) throw new Error('Nothing left in this short');
   // a looping short opens on the reaction after its final kill and ends on that kill (pieces reordered)
   const looped = shortLoopOrder(p, s, edited);
-  const clips = looped ?? edited;
+  const clips = forRender(p, looped ?? edited);
   // the opening reaction (from the loop's cut on) shows every kill of the round, held up
   const loopCut = looped?.[0].start ?? null;
   const frame = social ? socialFrame(shortFrame(p.video)) : shortFrame(p.video);
@@ -728,12 +736,15 @@ export const openingPath = (p: Project) => (p.outputPath ?? defaultOutputPath(p)
  */
 export async function renderProject(p: Project, onProgress?: (f: number) => void, signal?: AbortSignal, onlyOpening = false): Promise<string> {
   if (!p.sync && !recordingOnly(p) && !clipsMode(p)) throw new Error('Sync the recording first');
-  const clips = onlyOpening ? [] : clipsFor(p);
+  const clips = onlyOpening ? [] : forRender(p, clipsFor(p));
   if (clips.length === 0 && !onlyOpening) throw new Error('No clips enabled');
   const cards = new Map<number, { title: string; subtitle: string }>();
   if (p.settings.titleCards && !recordingOnly(p)) {
+    // clips mode, reordered: a clip without a score on screen is numbered by where it plays
+    const played = [...new Set(clips.map((c) => c.round))];
+    const shownAs = (round: number) => (p.clipOrder ? played.indexOf(round) + 1 : undefined);
     for (const c of clips) {
-      cards.set(c.round, clipsMode(p) ? clipCardText(p.sources![c.round - 1], c.round - 1, p.moments) : roundCardText(p.match, c.round, p.moments));
+      cards.set(c.round, clipsMode(p) ? clipCardText(p.sources![c.round - 1], c.round - 1, p.moments, shownAs(c.round)) : roundCardText(p.match, c.round, p.moments));
     }
   }
   // the cold open: the best shots, cut hard, under "COMING UP" (a demo match only: it knows every kill)

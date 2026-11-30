@@ -161,13 +161,13 @@ export function planSourceClips(moments: Moment[], sources: Source[], settings: 
 }
 
 /** Title card for a clip: the round number and score when they could be read, else the clip number. */
-export function clipCardText(src: Source, index: number, moments: Moment[]): { title: string; subtitle: string } {
+export function clipCardText(src: Source, index: number, moments: Moment[], shownAs = index + 1): { title: string; subtitle: string } {
   const mine = moments.filter((m) => m.round === index + 1);
   const kills = mine.reduce((n, m) => n + (Number(/^(\d)K/.exec(m.label)?.[1]) || (m.label.startsWith('ACE') ? 5 : 1)), 0);
   const subtitle = kills ? killLabel(kills) : '';
   const round = src.analysis && lastRoundKills(src.analysis);
   // the score shown during the round (before it ends)
   const s = src.analysis?.hud.find((h) => round && h.t >= round.start && h.left !== null && h.right !== null);
-  if (!s) return { title: `Clip ${index + 1}`, subtitle };
+  if (!s) return { title: `Clip ${shownAs}`, subtitle };
   return { title: `Round ${s.left! + s.right! + 1}`, subtitle: `${s.left} – ${s.right}${subtitle ? ` · ${subtitle}` : ''}` };
 }

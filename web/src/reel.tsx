@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { fmtTime, type Clip, type Located } from './api.ts';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { fmtTime, type Clip, type Locate } from './api.ts';
 
 // The edited reel played straight from the recording, without rendering:
 // two <video>s take turns, so the jump over a cut (or between clips) doesn't
@@ -32,7 +32,24 @@ export function buildSegments(clips: Clip[], splits: number[] = []): Segment[] {
   return out;
 }
 
-export const segIndexAt = (segs: Segment[], t: number) => {
+/** Segments cut where a clip file starts (clips mode), so each part plays from one file; reel times are unchanged. */
+export function splitAtStarts(segs: Segment[], starts: number[]): Segment[] {
+  if (starts.length < 2) return segs;
+  return segs.flatMap((s) => {
+    const at = starts.filter((x) => x > s.recStart + 1e-3 && x < s.recEnd - 1e-3);
+    if (at.length === 0) return [s];
+    const points = [s.recStart, ...at, s.recEnd];
+    return points.slice(0, -1).map((from, i) => ({
+      clip: s.clip,
+      recStart: from,
+      recEnd: points[i + 1],
+      reelStart: s.reelStart + (from - s.recStart),
+      reelEnd: s.reelStart + (points[i + 1] - s.recStart),
+    }));
+  });
+}
+
+export const segIndexAt =(segs: Segment[], t: number) => {
   let i = 0;
   while (i < segs.length - 1 && segs[i].reelEnd <= t) i++;
   return i;
@@ -40,8 +57,11 @@ export const segIndexAt = (segs: Segment[], t: number) => {
 
 /** Where a recording time plays in the reel (the next piece's start if it was cut out). */
 export function recToReel(segs: Segment[], rec: number) {
-  for (const s of segs) if (rec < s.recEnd) return s.reelStart + Math.max(0, rec - s.recStart);
-  return segs.at(-1)?.reelEnd ?? 0;
+  // the pieces may play out of recording order (clips reordered)
+  const inside = segs.find((s) => rec >= s.recStart && rec < s.recEnd);
+  if (inside) return inside.reelStart + (rec - inside.recStart);
+  const next = segs.filter((s) => s.recStart > rec).sort((a, b) => a.recStart - b.recStart)[0];
+  return next ? next.reelStart : (segs.at(-1)?.reelEnd ?? 0);
 }
 
 /** Playing on from a into b needs no seek (split inside a clip, or clips that touch). */
@@ -58,7 +78,9 @@ export type ReelPlayer = ReturnType<typeof useReelPlayer>;
 export const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 /** Playback of the segments: a clock in reel time, seeking, play/pause and preview volume. */
-export function useReelPlayer(segments: Segment[], fps: number, locate: (rec: number) => Located) {
+export function useReelPlayer(pieces: Segment[], fps: number, locate: Locate) {
+  // a piece combined across clip files plays as one part per file (each <video> holds one file)
+  const segments = useMemo(() => splitAtStarts(pieces, locate.starts ?? []), [pieces, locate.starts?.join()]); // eslint-disable-line react-hooks/exhaustive-deps
   const vidA = useRef<HTMLVideoElement>(null);
   const vidB = useRef<HTMLVideoElement>(null);
   const vid = (i: number) => (i === 0 ? vidA.current : vidB.current);

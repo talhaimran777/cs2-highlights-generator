@@ -198,6 +198,8 @@ export interface Edits {
   splits: number[];
   /** footage added back by dragging a piece's edge outward; extends the clip it touches */
   adds?: [number, number][];
+  /** pieces combined into one (J): clips meeting inside one of these ranges become one clip */
+  joins?: [number, number][];
 }
 
 export const NO_EDITS: Edits = { cuts: [], splits: [], adds: [] };

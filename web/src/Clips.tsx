@@ -303,6 +303,33 @@ export function ClipsHighlightsStep({
   // CS2 clips read by Claude; off, any game: every clip whole
   const read = p.readKillfeed !== false;
 
+  // the order the clips play in: dragged by a clip's header, saved on drop
+  const rounds = (p.sources ?? []).map((_, i) => i + 1);
+  const saved = [...(p.clipOrder ?? []).filter((r) => rounds.includes(r)), ...rounds.filter((r) => !p.clipOrder?.includes(r))];
+  const [live, setLive] = useState<number[] | null>(null); // the order while dragging (and until the save lands)
+  const [dragging, setDragging] = useState<number | null>(null);
+  const order = live ?? saved;
+  const saveOrder = (next: number[]) => void update(() => api.patch(p.id, { clipOrder: next })).finally(() => setLive(null));
+  const dropped = () => {
+    if (dragging === null) return;
+    setDragging(null);
+    if (live && live.join() !== saved.join()) saveOrder(live);
+    else setLive(null);
+  };
+  /** Moves the dragged clip before or after `target`. */
+  const dragOver = (e: React.DragEvent<HTMLElement>, target: number) => {
+    if (dragging === null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (target === dragging) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const after = e.clientY > r.top + r.height / 2;
+    const rest = order.filter((x) => x !== dragging);
+    const at = rest.indexOf(target) + (after ? 1 : 0);
+    const next = [...rest.slice(0, at), dragging, ...rest.slice(at)];
+    if (next.join() !== order.join()) setLive(next);
+  };
+
   return (
     <>
       <section className="card sticky-summary">
@@ -331,14 +358,47 @@ export function ClipsHighlightsStep({
         </label>
         )}
         {!read && <div className="muted small">Every clip is used whole: untick one to leave it out, trim its ends here, or cut it down in the editor.</div>}
+        {rounds.length > 1 && (
+          <div className="row small">
+            <span className="muted">Drag a clip by its header (⠿) to change the order it plays in.</span>
+            {p.clipOrder && (
+              <button className="btn btn-xs" onClick={() => saveOrder([])} title="Play the clips in the order they were recorded">
+                Original order
+              </button>
+            )}
+          </div>
+        )}
       </section>
       {speech && <section className="card">{speech}</section>}
 
-      {(p.sources ?? []).map((s, i) => {
+      {order.map((round) => {
+        const i = round - 1;
+        const s = p.sources![i];
         const moments = p.moments.filter((m) => m.round === i + 1);
         return (
-          <section key={s.id} className={`round ${moments.length === 0 ? 'empty' : ''}`}>
-            <div className="round-head">
+          <section
+            key={s.id}
+            className={`round ${moments.length === 0 ? 'empty' : ''} ${dragging === round ? 'dragging' : ''}`}
+            onDragOver={(e) => dragOver(e, round)}
+            onDrop={(e) => {
+              e.preventDefault();
+              dropped();
+            }}
+          >
+            <div
+              className="round-head draggable"
+              draggable={rounds.length > 1}
+              title="Drag to change where this clip plays"
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(round));
+                const card = e.currentTarget.parentElement;
+                if (card) e.dataTransfer.setDragImage(card, 24, 18);
+                setDragging(round);
+              }}
+              onDragEnd={dropped}
+            >
+              {rounds.length > 1 && <span className="grip" aria-hidden>⠿</span>}
               <strong>Clip {i + 1}</strong>
               <span className="muted small">{s.name}</span>
               {p.shortRounds.includes(i + 1) && <CreateShortButton p={p} round={i + 1} />}
