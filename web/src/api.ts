@@ -96,6 +96,8 @@ export interface ShortView {
   direct: boolean;
   /** its kill feed being read by Claude */
   readJob: Job | null;
+  /** a clip made straight into a short: why its kill feed couldn't be read */
+  readError: string | null;
   /** the kill feed is known (a demo, or CS2 clips read by Claude); off: any game, no kill feed or titles */
   killfeed: boolean;
   /** the latest Shorts titles job */

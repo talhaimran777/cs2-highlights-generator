@@ -264,7 +264,25 @@ export function ShortScreen({ id, sid }: { id: string; sid: string }) {
       {v.direct && v.killfeed && !readJob && v.kills.length === 0 && (
         <div className="muted small">No kill feed: put ANTHROPIC_API_KEY in the app's .env and restart it to have your kills read from the clip.</div>
       )}
-      {v.direct && readJob?.status === 'done' && v.kills.length === 0 && (
+      {v.direct && v.readError && readJob?.status !== 'running' && (
+        <div className="error row wrap">
+          <span>
+            Couldn't read the clip's kill feed: {/401|x-api-key|authentication/i.test(v.readError) ? 'the Anthropic API key was rejected (check ANTHROPIC_API_KEY in .env and restart the app)' : v.readError}
+          </span>
+          <button
+            className="btn btn-sm"
+            onClick={() =>
+              api
+                .analyze(id, true)
+                .then(setReadJob)
+                .catch((e) => setError(e.message))
+            }
+          >
+            Read again
+          </button>
+        </div>
+      )}
+      {v.direct && !v.readError && readJob?.status === 'done' && v.kills.length === 0 && (
         <div className="muted small">No kills of yours were found in this clip's kill feed (check your in-game name on the home page).</div>
       )}
 

@@ -22,9 +22,13 @@ const LOOK_FPS = 8;
 /** once it's in, the best-looking of this many frames (about a second) is kept */
 const PICK_FRAMES = 8;
 /** bump when the cut-outs change, so cached ones are made again */
-const CUT_VERSION = 5;
-/** the feed just before the kill, to tell the new entry from the ones already up */
-const BEFORE_S = 0.25;
+const CUT_VERSION = 6;
+/**
+ * the feed this long before the kill, to tell the new entry from the ones
+ * already up; tried in turn (a kill time read from a clip can be a second or
+ * so late, its entry already up at the first)
+ */
+const BEFORE_TRIES_S = [0.25, 1.25, 2.5];
 /** shortest red run that can be a border, as a fraction of the region width */
 const MIN_BORDER = 0.1;
 /** an entry's height, as a fraction of the frame height */
@@ -225,6 +229,29 @@ export function cleanEntry(rgb: Uint8Array, width: number, b: Box): { data: Uint
   return { data: out, w, h };
 }
 
+/**
+ * The first frame where a new entry (one not in `before`) shows clearly, or
+ * failing that the first where it shows at all. `laterIn(t)`: how many of my
+ * later kills have entries in by time t (they sit below this one). `from`: the
+ * first frame's time. `earlier`: my earlier kills whose entries are new too
+ * (above this one), so this one is in only once there are that many more.
+ * `among`: when set, the entry must be as wide as one of these.
+ */
+function findEntry(frames: Uint8Array[], before: Box[], boxes: (rgb: Uint8Array) => Box[], width: number, laterIn: (t: number) => number, from: number, earlier = 0, among: Box[] | null = null) {
+  let faint: { at: number; box: Box } | null = null;
+  for (const [j, rgb] of frames.entries()) {
+    const later = laterIn(from + j / LOOK_FPS);
+    const fresh = newBoxes(before, boxes(rgb));
+    if (fresh.length < 1 + later + earlier) continue;
+    const box = fresh[fresh.length - 1 - later];
+    if (among && !among.some((o) => Math.abs(o.x1 - o.x0 - (box.x1 - box.x0)) <= SAME_WIDTH_PX)) continue;
+    faint ??= { at: j, box };
+    // while flashed, the outline and the entry are washed out (and the box found may be only part of it)
+    if (entryScore(rgb, width, box).dark >= CLEAR_DARK) return { at: j, box };
+  }
+  return faint;
+}
+
 /** Width and height from a PNG's header. */
 const pngSize = (file: string) => {
   const b = readFileSync(file);
@@ -261,30 +288,26 @@ export async function grabFeedEntries(
     }
     const crop = regionPx(src.info, region);
     const boxes = (rgb: Uint8Array) => findRedBoxes(rgb, crop.w, crop.h, src.info.height);
-    const [first] = await grabRegion(src.path, Math.max(0, local - BEFORE_S), crop, signal);
-    const before = first ? boxes(first) : [];
-    // the feed after the kill, in one pass: the entry fades in, then stays for several seconds
-    const from = Math.max(0, local + LOOK_FROM_S);
-    const frames = await grabRegion(src.path, from, crop, signal, Math.min(LOOK_FOR_S, src.info.duration - from), LOOK_FPS);
-    // the first frame where the new entry shows clearly; failing that (it never does), the first where it shows at all
+    let frames: Uint8Array[] = [];
     let found: { at: number; box: Box } | null = null;
-    let faint: { at: number; box: Box } | null = null;
-    for (const [j, rgb] of frames.entries()) {
-      const t = from + j / LOOK_FPS;
-      // a later kill whose entry is already in by then sits below this one
-      const later = sorted.slice(i + 1).filter((x) => x.at - src.offset <= t && sourceOf(x.at).path === src.path).length;
-      const fresh = newBoxes(before, boxes(rgb));
-      if (fresh.length >= 1 + later) {
-        const box = fresh[fresh.length - 1 - later];
-        faint ??= { at: j, box };
-        // while flashed, the outline and the entry are washed out (and the box found may be only part of it)
-        if (entryScore(rgb, crop.w, box).dark >= CLEAR_DARK) {
-          found = { at: j, box };
-          break;
-        }
-      }
+    // the feed just before the kill; a kill time read from the clip can be a little late, its entry
+    // already up by then (nothing new turns up after it), so failing that, from further back
+    let upAtKill: Box[] | null = null;
+    for (const back of BEFORE_TRIES_S) {
+      const [first] = await grabRegion(src.path, Math.max(0, local - back), crop, signal);
+      const before = first ? boxes(first) : [];
+      // looking further back, the entry is one of those already up at the first look
+      const among = upAtKill;
+      upAtKill ??= before;
+      // the feed after that, in one pass: the entry fades in, then stays for several seconds
+      const from = Math.max(0, local - back + Math.min(LOOK_FROM_S, back));
+      frames = await grabRegion(src.path, from, crop, signal, Math.min(LOOK_FOR_S + back, src.info.duration - from), LOOK_FPS);
+      // my earlier kills since that frame: their entries are new too, above this one
+      const earlier = sorted.slice(0, i).filter((x) => x.at - src.offset > local - back && sourceOf(x.at).path === src.path).length;
+      const laterIn = (t: number) => sorted.slice(i + 1).filter((x) => x.at - src.offset <= t && sourceOf(x.at).path === src.path).length;
+      found = findEntry(frames, before, boxes, crop.w, laterIn, from, earlier, among);
+      if (found) break;
     }
-    found ??= faint;
     if (!found) {
       writeFileSync(none, '');
       out.push(null);

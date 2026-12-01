@@ -473,6 +473,8 @@ function shortView(p: Project, s: Short) {
     // a clip made straight into a short: its kill feed being read (or read: then kills and titles have it)
     direct: !!p.direct,
     readJob: p.direct && readsKillfeed(p) ? latestJob(p.id, 'analyze') : null,
+    // why the clip's kill feed couldn't be read (the job itself still finishes), e.g. a bad API key
+    readError: p.direct && readsKillfeed(p) ? (p.sources?.[0]?.error ?? null) : null,
     // the kill feed is read (CS2): a demo, or clips read by Claude; off, it's any game (no kill feed, no titles)
     killfeed: clipsMode(p) ? readsKillfeed(p) : !recordingOnly(p),
     defaultSocialPath: defaultShortPath(p, s, true),
