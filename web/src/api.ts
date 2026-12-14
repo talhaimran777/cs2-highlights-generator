@@ -50,6 +50,10 @@ export interface ProjectView {
   exportSettings: ExportSettings;
   speech?: { tracks: number[]; raw: [number, number][]; utterances: [number, number][] } | null;
   speechJob: Job | null;
+  /** speech on the webcam zoom's mic track alone */
+  zoomSpeechJob: Job | null;
+  /** the zoom waits for that speech (it isn't found yet) */
+  zoomSpeechNeeded: boolean;
   transcript?: CaptionLine[] | null;
   transcriptJob: Job | null;
   cleanupJob: Job | null;
@@ -57,6 +61,12 @@ export interface ProjectView {
   peaksJob: Job | null;
   /** caption lines for speech inside the current reel */
   reelCaptions: CaptionLine[];
+  /** when the webcam zooms (recording seconds); empty while it's off or the webcam isn't marked */
+  camZoomSpans: [number, number][];
+  /** the zooms ticked to play (see isPicked); they start unticked */
+  camZoomPicked: [number, number][];
+  /** each zoom on or off, with where it plays in the exported video */
+  camZoomList: { span: [number, number]; on: boolean; at: number | null; dur: number; round: number | null }[];
   anchors: { tick: number; round: number }[];
   /** rounds (clip numbers in clips mode) with enough kills for a short */
   shortRounds: number[];
@@ -150,6 +160,7 @@ export const api = {
   /** just the cold open (and the intro after it), to try its look out */
   renderOpening: (id: string) => req<Job>('POST', `/api/projects/${id}/render?only=opening`),
   detectSpeech: (id: string) => req<Job>('POST', `/api/projects/${id}/speech`),
+  detectZoomSpeech: (id: string) => req<Job>('POST', `/api/projects/${id}/zoom-speech`),
   transcribe: (id: string) => req<Job>('POST', `/api/projects/${id}/transcribe`),
   startPeaks: (id: string) => req<Job>('POST', `/api/projects/${id}/peaks`),
   /** waveform bytes (100 per second of recording), or null while it's being computed */

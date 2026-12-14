@@ -4,7 +4,7 @@ import { filterPath, hasEncoder, runFfmpeg, type VideoInfo } from '../util/ffmpe
 import type { Clip } from '../types.ts';
 import { FONTS_DIR } from '../captions/fonts.ts';
 
-const CARD_SECONDS = 1.5;
+export const CARD_SECONDS = 1.5;
 const FONT = 'C:/Windows/Fonts/arialbd.ttf';
 
 export interface RenderInput {
@@ -29,6 +29,8 @@ export interface RenderInput {
   frame?: { width: number; height: number; graph: (src: VideoInfo) => string; overlays?: (clip: Clip) => Overlay[] };
   /** made for Instagram, TikTok and Facebook (see SOCIAL) instead of the source's own settings */
   social?: boolean;
+  /** the video bitrate instead of the source's (bits/s; see youtubeBitrate) */
+  bitRate?: number | null;
   /** the cold open ("coming up"): shots played first, hard cut, before the intro; their text comes from `captions` */
   teaser?: Clip[];
   /** a clip's own look (a cold open's grade, flashes and impact), `dur` being how long it plays */
@@ -135,13 +137,40 @@ export interface ExportSettings {
   /** false when the source codec has no working encoder here and we fell back */
   sameCodec: boolean;
   bitRate: number | null; // null = no source bitrate known, quality mode used
+  /** where the bitrate comes from: YouTube's recommendation for the size and frame rate, or the recording's own */
+  bitRateFrom: 'youtube' | 'source';
   profile: string | null;
   pixFmt: string;
   audio: { encoder: string; bitRate: number; sampleRate: number; channels: number }[];
 }
 
-/** Export settings that match the source recording as closely as this machine can encode. */
-export function exportSettings(info: VideoInfo): ExportSettings {
+/**
+ * YouTube's recommended upload bitrate (SDR) for a video's size and frame
+ * rate, in bits/s: 1440p is 16 Mbps at 24–30 fps and 24 Mbps at 48–60 fps.
+ * https://support.google.com/youtube/answer/1722171
+ */
+const YOUTUBE_MBPS: [minLines: number, standard: number, high: number][] = [
+  [2160, 45, 68],
+  [1440, 16, 24],
+  [1080, 8, 12],
+  [720, 5, 7.5],
+  [480, 2.5, 4],
+  [0, 1, 1.5],
+];
+export function youtubeBitrate(width: number, height: number, fps: string): number {
+  const [n, d] = fps.split('/').map(Number);
+  const rate = d ? n / d : n;
+  const lines = Math.min(width, height); // the short side: 2560×1440 is 1440p
+  const [, standard, high] = YOUTUBE_MBPS.find(([min]) => lines >= min)!;
+  return (rate > 31 ? high : standard) * 1e6;
+}
+
+/**
+ * Export settings that match the source recording as closely as this machine
+ * can encode. `bitRate`: a bitrate to use instead of the recording's (the
+ * long-form video uses YouTube's recommendation, see youtubeBitrate).
+ */
+export function exportSettings(info: VideoInfo, bitRate?: number | null): ExportSettings {
   const src = info.encoding;
   const wanted = ENCODERS[src.codec] ? src.codec : 'h264';
   const order = [wanted, 'h264'].flatMap((c) => [[c, ENCODERS[c].gpu], [c, ENCODERS[c].cpu]]);
@@ -151,7 +180,8 @@ export function exportSettings(info: VideoInfo): ExportSettings {
     encoder,
     codec,
     sameCodec: codec === src.codec,
-    bitRate: src.bitRate,
+    bitRate: bitRate ?? src.bitRate,
+    bitRateFrom: bitRate ? 'youtube' : 'source',
     profile: codec === src.codec && src.profile ? (PROFILES[`${codec}:${src.profile}`] ?? null) : null,
     pixFmt: tenBit ? (encoder.endsWith('_nvenc') ? 'p010le' : 'yuv420p10le') : 'yuv420p',
     audio: info.audio.map((a) => ({
@@ -185,8 +215,8 @@ function colorMetadataFilter(codec: string, src: VideoInfo['encoding']): string[
 }
 
 /** ffmpeg output options for `exportSettings`: target the source bitrate, keep its profile and colors. */
-export function encodeArgs(info: VideoInfo): string[] {
-  const x = exportSettings(info);
+export function encodeArgs(info: VideoInfo, bitRate?: number | null): string[] {
+  const x = exportSettings(info, bitRate);
   const src = info.encoding;
   const nvenc = x.encoder.endsWith('_nvenc');
   const kbps = (b: number) => `${Math.round(b / 1000)}k`;
@@ -292,7 +322,7 @@ export async function renderReel(
   rmSync(workDir, { recursive: true, force: true });
   mkdirSync(workDir, { recursive: true });
 
-  const common = input.social ? socialEncodeArgs(info) : encodeArgs(info);
+  const common = input.social ? socialEncodeArgs(info) : encodeArgs(info, input.bitRate);
   const audioMap = input.social ? '0:a:0?' : '0:a?';
 
   const plan: { kind: 'bookend' | 'card' | 'clip'; dur: number; blend?: number; run: (out: string, prog: (s: number) => void) => Promise<void> }[] = [];
@@ -401,7 +431,7 @@ export async function renderReel(
   const segments: { file: string; dur: number }[] = [];
   for (const [i, step] of plan.entries()) {
     const out = join(workDir, `seg_${String(i).padStart(4, '0')}.mp4`);
-    await step.run(out, (s) => onProgress?.(Math.min(0.99, (done + Math.min(s, step.dur)) / total)));
+    await withEncoderRetry(() => step.run(out, (s) => onProgress?.(Math.min(0.99, (done + Math.min(s, step.dur)) / total))), signal);
     done += step.dur;
     const prev = segments.at(-1);
     const blend = step.blend && prev ? Math.min(step.blend, prev.dur / 2, step.dur / 2) : 0;
@@ -421,6 +451,19 @@ export async function renderReel(
   onProgress?.(1);
   rmSync(workDir, { recursive: true, force: true });
   return input.outPath;
+}
+
+/** The GPU encoder now and then fails a frame for no lasting reason (another app on the GPU); try that segment again. */
+const ENCODER_GLITCH = /nvenc|encoding a frame|submitting video frame/i;
+export async function withEncoderRetry<T>(run: () => Promise<T>, signal?: AbortSignal, tries = 3): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await run();
+    } catch (e: any) {
+      if (i >= tries || signal?.aborted || !ENCODER_GLITCH.test(String(e?.message ?? e))) throw e;
+      await new Promise((r) => setTimeout(r, 1000 * i));
+    }
+  }
 }
 
 /** Two segments as one, the first fading into the second over `blend` seconds, picture and every audio track. */

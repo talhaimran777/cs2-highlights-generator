@@ -2,6 +2,7 @@
 // everything in the recording is in seconds. sync/ converts between them.
 
 import type { VideoInfo } from './util/ffmpeg.ts';
+import type { CamZoomSettings } from './edit/camzoom.ts';
 
 export type Side = 'T' | 'CT';
 
@@ -356,6 +357,10 @@ export interface Settings {
   titleCards: boolean;
   /** the highlight video opens on its best shots, cut hard, the first under `label` ("MATCH HIGHLIGHTS"); about `seconds` long */
   teaser: { enabled: boolean; seconds: number; label: string; whoosh: boolean };
+  /** the long-form video's webcam grows while the streamer speaks a full sentence (see edit/camzoom.ts) */
+  camZoom: CamZoomSettings;
+  /** the long-form video's bitrate: YouTube's recommendation for its size and frame rate, or the recording's own */
+  exportBitrate: 'youtube' | 'source';
   /** never cut while someone is talking */
   protectSpeech: boolean;
   /** longest a cut waits for a sentence to finish before taking a breath pause */
@@ -435,6 +440,8 @@ export const DEFAULT_SETTINGS: Settings = {
   mergeGap: 1.5,
   titleCards: true,
   teaser: { enabled: true, seconds: 10, label: 'MATCH HIGHLIGHTS', whoosh: false },
+  camZoom: { enabled: false, camera: null, scale: 2, minSeconds: 2.5, minWords: 6, transitionS: 0.5, micTrack: null },
+  exportBitrate: 'youtube',
   protectSpeech: true,
   speechMaxWait: 8,
   sentenceGap: 1,

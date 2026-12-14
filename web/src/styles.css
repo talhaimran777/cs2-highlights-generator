@@ -255,6 +255,22 @@ input[type='checkbox'] { accent-color: var(--accent); width: 16px; height: 16px;
 .crop-box.camera { border-color: var(--clutch); }
 .crop-box.gameplay { border-color: var(--intro); box-shadow: none; }
 .crop-label { position: absolute; left: 0; top: 0; font-size: 11px; font-weight: 600; padding: 1px 6px; background: rgba(0, 0, 0, 0.7); pointer-events: none; }
+.cam-zoom { display: grid; gap: 8px; }
+.cam-zoom-body { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 800px) { .cam-zoom-body { grid-template-columns: minmax(0, 1fr); } }
+.cam-zoom-body .editor-stage.cam-pick { width: 100%; }
+.cam-zoom-options { display: grid; gap: 8px; }
+.cam-zoom-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 260px; overflow: auto; }
+.cam-zoom-list li { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; background: var(--panel); }
+.cam-zoom-list li.off { opacity: 0.55; }
+.cam-zoom-list li.off .mono { text-decoration: line-through; }
+.cam-zoom-ghost { position: absolute; z-index: 2; border: 2px dashed var(--clutch); pointer-events: none; }
+.cam-zoom-live { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+.tl-zoom { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; pointer-events: none; }
+.tl-zoom i { position: absolute; top: 3px; bottom: 0; background: var(--clutch); border-radius: 2px; opacity: 0.9; }
+.tl-zoom i.toggle { pointer-events: auto; cursor: pointer; }
+.tl-zoom i.toggle:hover { top: 0; opacity: 1; }
+.tl-zoom i.off { background: transparent; border: 1px dashed var(--muted); opacity: 0.8; }
 .crop-handle { position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; border-radius: 3px; background: var(--text); cursor: nwse-resize; }
 .short-side { display: grid; gap: 6px; justify-items: center; }
 .short-hint { text-align: center; max-width: calc(var(--short-h) * 9 / 16); }

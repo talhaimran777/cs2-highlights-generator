@@ -4,6 +4,8 @@ import { FilePicker } from './FilePicker.tsx';
 import { AnalyzeStep, ClipsForm, ClipsHighlightsStep, KillfeedChoice, useReadKillfeed } from './Clips.tsx';
 import { Progress } from './ui.tsx';
 import { Editor } from './Editor.tsx';
+import { CamZoomSection } from './CamZoom.tsx';
+import { VoiceTrackPicker } from './VoiceTracks.tsx';
 import { CreateShortButton, ShortScreen } from './Short.tsx';
 import { BrandingSection } from './Branding.tsx';
 import { TitlesCard } from './Titles.tsx';
@@ -870,8 +872,9 @@ function ExportStep({ p, setP, update, play }: { p: ProjectView; setP: (p: Proje
         {!recordingOnly(p) && p.mode !== 'clips' && <TeaserSection p={p} setting={setting} play={play} />}
         {/* a captions test has no cuts to protect; its voice tracks are chosen on the Captions page */}
         {!recordingOnly(p) && <SpeechProtection p={p} setting={setting} update={update} />}
+        {p.mode !== 'captions' && <CamZoomSection p={p} setting={setting} update={update} play={play} />}
         {p.mode !== 'captions' && <BrandingSection p={p} setting={setting} />}
-        <QualityMatch p={p} />
+        <QualityMatch p={p} setting={setting} />
         <label className="field">
           <span>Save to</span>
           <input className="input mono" value={out} onChange={(e) => setOut(e.target.value)} />
@@ -1245,86 +1248,6 @@ function CaptionCleanup({
   );
 }
 
-/** a track this quiet (bits/s) is almost certainly unused */
-const SILENT_TRACK_BPS = 8000;
-
-/**
- * Which audio tracks carry voice. Each can be heard on its own (a few seconds
- * from `at`, default the start) to find the mic. Ticking only changes the
- * choice; "Find speech" saves it and detects speech on just those tracks.
- */
-function VoiceTrackPicker({
-  p,
-  setting,
-  update,
-  at,
-}: {
-  p: ProjectView;
-  setting: (patch: Partial<ProjectView['settings']>) => Promise<void>;
-  update: Update;
-  /** where to listen from (the preview's position) */
-  at?: () => number;
-}) {
-  const saved = p.settings.voiceTracks ?? p.video.audio.map((_, i) => i);
-  const [tracks, setTracks] = useState(saved);
-  const savedKey = saved.join(',');
-  useEffect(() => setTracks(saved), [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const changed = tracks.join(',') !== savedKey;
-  // a new choice is saved (the server then detects speech on it); the same choice is detected again
-  const findSpeech = () => (changed ? setting({ voiceTracks: tracks }) : update(async () => (await api.detectSpeech(p.id), api.get(p.id))));
-  const audio = useRef<HTMLAudioElement>(null);
-  const [playing, setPlaying] = useState<number | null>(null);
-  const listen = (i: number) => {
-    const a = audio.current;
-    if (!a) return;
-    if (playing === i) {
-      a.pause();
-      setPlaying(null);
-      return;
-    }
-    a.src = `/api/projects/${p.id}/track/${i}?at=${(at?.() ?? 0).toFixed(1)}`;
-    void a.play();
-    setPlaying(i);
-  };
-  const job = p.speechJob;
-  return (
-    <div className="voice-tracks">
-      {p.video.audio.map((t, i) => (
-        <div key={i} className="row small">
-          <label className="row">
-            <input
-              type="checkbox"
-              checked={tracks.includes(i)}
-              onChange={(e) => setTracks(e.target.checked ? [...tracks, i].sort() : tracks.filter((x) => x !== i))}
-            />
-            <strong>Track {i + 1}</strong>
-            {t.title && t.title !== `Track${i + 1}` && <span className="muted">{t.title}</span>}
-            {t.bitRate !== null && t.bitRate < SILENT_TRACK_BPS && <span className="muted">· nearly silent</span>}
-          </label>
-          <button className="btn btn-xs" onClick={() => listen(i)}>
-            {playing === i ? '■ Stop' : '▶ Listen'}
-          </button>
-        </div>
-      ))}
-      <audio ref={audio} onEnded={() => setPlaying(null)} />
-      <div className="row small">
-        {tracks.length === 0 ? (
-          <span className="muted">Tick the tracks with voice, then find speech on them</span>
-        ) : (
-          <button className={`btn btn-sm ${changed ? 'btn-primary' : ''}`} disabled={job?.status === 'running'} onClick={findSpeech}>
-            Find speech on {tracks.length === 1 ? `track ${tracks[0] + 1}` : `tracks ${tracks.map((t) => t + 1).join(', ')}`}
-          </button>
-        )}
-        {job?.status === 'running' ? (
-          <span className="muted">Finding speech… {Math.round(job.progress * 100)}%</span>
-        ) : changed ? (
-          <span className="muted">Not used yet: press the button to find speech on your new choice</span>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 /** Keeps cuts out of sentences: status of speech detection, toggle, max wait, voice tracks. */
 function SpeechProtection({
   p,
@@ -1403,7 +1326,7 @@ const mbps = (b: number | null) => (b ? `${(b / 1e6).toFixed(1)} Mbps` : 'unknow
 const kbps = (b: number | null) => (b ? `${Math.round(b / 1000)} kbps` : 'unknown');
 
 /** Source recording vs export encoding, so it's clear the reel keeps the original quality. */
-function QualityMatch({ p }: { p: ProjectView }) {
+function QualityMatch({ p, setting }: { p: ProjectView; setting: (patch: Partial<ProjectView['settings']>) => void }) {
   const src = p.video.encoding;
   const x = p.exportSettings;
   const fps = (() => {
@@ -1412,7 +1335,7 @@ function QualityMatch({ p }: { p: ProjectView }) {
   })();
   const rows: [string, string, string, boolean][] = [
     ['Video', `${CODEC_NAME[src.codec] ?? src.codec}${src.profile ? ` ${src.profile}` : ''}`, `${CODEC_NAME[x.codec] ?? x.codec}${x.profile ? ` ${x.profile}` : ''} · ${x.encoder}`, x.sameCodec],
-    ['Bitrate', mbps(src.bitRate), x.bitRate ? mbps(x.bitRate) : 'quality mode (CQ)', !!x.bitRate],
+    ['Bitrate', mbps(src.bitRate), x.bitRate ? `${mbps(x.bitRate)}${x.bitRateFrom === 'youtube' ? ` · YouTube's for ${Math.min(p.video.width, p.video.height)}p${Math.round(fps)}` : ''}` : 'quality mode (CQ)', !!x.bitRate],
     ['Resolution', `${p.video.width}×${p.video.height} @ ${fps} fps`, `${p.video.width}×${p.video.height} @ ${fps} fps`, true],
     ...p.video.audio.map((a, i): [string, string, string, boolean] => [
       p.video.audio.length > 1 ? `Audio ${i + 1}` : 'Audio',
@@ -1425,7 +1348,14 @@ function QualityMatch({ p }: { p: ProjectView }) {
     <div className="quality">
       <div className="quality-head">
         <strong>Quality</strong>
-        <span className="muted small">Export matches your original recording</span>
+        <span className="muted small grow">Same encoder, size and frame rate as your recording</span>
+        <label className="row small">
+          <span className="muted">Bitrate</span>
+          <select className="input" value={p.settings.exportBitrate ?? 'youtube'} onChange={(e) => setting({ exportBitrate: e.target.value as 'youtube' | 'source' })}>
+            <option value="youtube">YouTube recommended</option>
+            <option value="source">Same as the recording</option>
+          </select>
+        </label>
       </div>
       <table>
         <thead>

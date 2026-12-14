@@ -61,6 +61,15 @@ export function fitSync(anchors: Anchor[], detections: number[], tickrate: numbe
   // offset starts a new segment that later rounds inherit.
   const roundOffsets: Record<number, number> = {};
   let current = offset;
+  // the next round (after r) with enough anchors to tell two offsets apart
+  const nextRound = (r: number) => {
+    for (const q of rounds) {
+      if (q <= r) continue;
+      const qa = a.filter((x) => x.round === q);
+      if (qa.length >= MIN_ROUND_MATCHES) return qa;
+    }
+    return null;
+  };
   for (const r of rounds) {
     const ra = a.filter((x) => x.round === r);
     if (ra.length > 0) {
@@ -74,7 +83,11 @@ export function fitSync(anchors: Anchor[], detections: number[], tickrate: numbe
           // In one continuous recording a pause the demo clock skipped can only
           // push the video later, by at most a pause's length.
           const jump = local - current;
-          if (n >= MIN_ROUND_MATCHES && n > fitsCurrent && jump > 0.5 && jump <= MAX_PAUSE_JUMP_S) current = local;
+          // A real pause moves every later round too; two of the round's anchors
+          // lining up with noise far away doesn't, so the next round must agree.
+          const next = nextRound(r);
+          const confirmed = !next || matchPairs(next, v, (t) => local + scale * t).length >= matchPairs(next, v, (t) => current + scale * t).length;
+          if (n >= MIN_ROUND_MATCHES && n > fitsCurrent && jump > 0.5 && jump <= MAX_PAUSE_JUMP_S && confirmed) current = local;
         }
       } else {
         const rp = matchPairs(ra, v, (t) => current + scale * t);

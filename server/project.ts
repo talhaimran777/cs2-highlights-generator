@@ -7,7 +7,8 @@ import { detectKillfeed } from './sync/killfeed.ts';
 import { fitSync, type Anchor } from './sync/align.ts';
 import { planClips, protectSpeech, roundCardText } from './edit/plan.ts';
 import { applyEdits, orderClips, splitAtFiles } from './edit/edits.ts';
-import { encodeArgs, renderReel, SOCIAL, type Bookend } from './edit/render.ts';
+import { CARD_SECONDS, encodeArgs, renderReel, SOCIAL, youtubeBitrate, type Bookend, type ClipLook } from './edit/render.ts';
+import { camZoomFilter, isPicked, isZoomOffLegacy, pickedZooms, spansInClip, zoomSpans } from './edit/camzoom.ts';
 import { bumperFile, bumperSeconds, reelTarget, type BumperKind } from './branding/bumper.ts';
 import { imageSize, probe, runFfmpeg, type VideoInfo } from './util/ffmpeg.ts';
 import { detectSpeech, type Speech } from './audio/speech.ts';
@@ -59,6 +60,10 @@ export interface Project {
   sources?: Source[];
   /** clips mode: the order the clips play in the video (clip numbers, dragged on the Highlights step); missing = as recorded */
   clipOrder?: number[];
+  /** webcam zooms ticked to play (recording seconds; see isPicked); missing = none */
+  camZoomOn?: [number, number][];
+  /** older projects: the zooms turned off (everything else played); read once into camZoomOn */
+  camZoomOff?: [number, number][];
   name: string;
   createdAt: string;
   videoPath: string;
@@ -72,6 +77,8 @@ export interface Project {
   killfeedEvents: number[] | null;
   /** speech in the recording's voice track(s), so cuts never land mid-sentence */
   speech?: Speech | null;
+  /** speech on the webcam zoom's mic track alone (settings.camZoom.micTrack), when that isn't already `speech` */
+  zoomSpeech?: Speech | null;
   /** captions for the speech inside the reel (English / Roman Urdu), editable */
   transcript?: CaptionLine[] | null;
   /** cuts made in the editor */
@@ -99,6 +106,7 @@ export function withDefaults(s: Partial<Settings>): Settings {
     shortOverlay: { ...DEFAULT_SETTINGS.shortOverlay, ...s.shortOverlay },
     shortTitle: { ...DEFAULT_SETTINGS.shortTitle, ...s.shortTitle },
     shortSubtitle: { ...DEFAULT_SETTINGS.shortSubtitle, ...s.shortSubtitle },
+    camZoom: { ...DEFAULT_SETTINGS.camZoom, ...s.camZoom },
     // the open's first defaults ("COMING *UP*", 12 s) give way to today's (the label says it was never changed)
     teaser: {
       ...DEFAULT_SETTINGS.teaser,
@@ -262,6 +270,8 @@ export function createClipsProject(paths: string[], readKillfeed = true): Projec
     p,
     paths.map((path) => ({ id: randomUUID().slice(0, 6), path, name: basename(path, extname(path)), info: probe(path), offset: 0, analysis: null })),
   );
+  // several audio tracks (mic, Discord, game…): the voice tracks are ticked by hand, none to begin with
+  if (Math.max(p.video.audio.length, ...(p.sources ?? []).map((s) => s.info.audio.length)) > 1) p.settings = { ...p.settings, voiceTracks: [] };
   // nothing to read: every clip, whole, at once
   if (!readKillfeed) buildClipMoments(p);
   saveProject(p);
@@ -413,8 +423,7 @@ export const peaksFile = (p: Project) => join(DATA_DIR, 'peaks', `${p.id}.v2.u8`
 export const voiceTracks =(p: Project) => p.settings.voiceTracks ?? p.video.audio.map((_, i) => i);
 
 /** Speech in every clip, placed on the timeline at the clip's offset. */
-async function clipsSpeech(p: Project, onProgress?: (f: number) => void, signal?: AbortSignal): Promise<Speech> {
-  const tracks = voiceTracks(p);
+async function clipsSpeech(p: Project, onProgress?: (f: number) => void, signal?: AbortSignal, tracks = voiceTracks(p)): Promise<Speech> {
   const sources = p.sources ?? [];
   const out: Speech = { tracks, raw: [], utterances: [] };
   for (const [i, s] of sources.entries()) {
@@ -428,9 +437,37 @@ async function clipsSpeech(p: Project, onProgress?: (f: number) => void, signal?
 }
 
 export async function analyzeSpeech(p: Project, onProgress?: (f: number) => void, signal?: AbortSignal): Promise<Speech> {
-  if (voiceTracks(p).length === 0) throw new Error('Tick your voice tracks in the Sync step first');
+  if (voiceTracks(p).length === 0) throw new Error(clipsMode(p) ? 'Tick your voice tracks first' : 'Tick your voice tracks in the Sync step first');
   p.speech = clipsMode(p) ? await clipsSpeech(p, onProgress, signal) : await detectSpeech(p.videoPath, p.video, voiceTracks(p), onProgress, signal);
   return p.speech;
+}
+
+const onlyTrack = (s: Speech | null | undefined, track: number) => !!s && s.tracks.length === 1 && s.tracks[0] === track;
+
+/**
+ * The speech the webcam zoom follows: the streamer's own mic track when one is
+ * chosen (found on its own, so teammates on Discord don't zoom the camera),
+ * otherwise the project's speech. null while the mic track's isn't found yet.
+ */
+export function zoomSpeechOf(p: Project): Speech | null {
+  const mic = p.settings.camZoom.micTrack;
+  if (mic === null || mic === undefined) return p.speech ?? null;
+  if (onlyTrack(p.speech, mic)) return p.speech!;
+  return onlyTrack(p.zoomSpeech, mic) ? p.zoomSpeech! : null;
+}
+
+/** The zoom is on with a mic track whose speech hasn't been found yet. */
+export const needsZoomSpeech = (p: Project) => {
+  const z = p.settings.camZoom;
+  return z.enabled && z.micTrack !== null && z.micTrack !== undefined && z.micTrack < p.video.audio.length && !zoomSpeechOf(p);
+};
+
+/** Finds speech on the webcam zoom's mic track only. */
+export async function analyzeZoomSpeech(p: Project, onProgress?: (f: number) => void, signal?: AbortSignal): Promise<Speech> {
+  const mic = p.settings.camZoom.micTrack;
+  if (mic === null || mic === undefined) throw new Error('Pick your mic track first');
+  p.zoomSpeech = clipsMode(p) ? await clipsSpeech(p, onProgress, signal, [mic]) : await detectSpeech(p.videoPath, p.video, [mic], onProgress, signal);
+  return p.zoomSpeech;
 }
 
 const overlaps = (a: [number, number], clips: Clip[]) => clips.some((c) => a[1] > c.start && a[0] < c.end);
@@ -729,6 +766,102 @@ export function shortLoopOrder(p: Project, s: Short, clips = shortClipsFor(p, s)
 /** Where an opening-only test render goes (next to the highlight video). */
 export const openingPath = (p: Project) => (p.outputPath ?? defaultOutputPath(p)).replace(/\.mp4$/, '_coming-up.mp4');
 
+/** When the long-form video's webcam zooms (recording seconds): none while it's off or the webcam isn't marked. */
+export function camZoomSpans(p: Project): [number, number][] {
+  const z = p.settings.camZoom;
+  if (!z.enabled || !z.camera) return [];
+  const speech = zoomSpeechOf(p);
+  // a mic track chosen but its speech not found yet: no zoom, rather than zooming on teammates
+  if (!speech) return [];
+  const mic = z.micTrack !== null && z.micTrack !== undefined;
+  // the transcript covers every voice track: only lines spoken on the mic count
+  return zoomSpans(speech, p.transcript, z, p.settings.sentenceGap, mic ? speech.utterances : undefined);
+}
+
+/** The webcam zoom as each piece's look (null for a piece where nobody speaks a full sentence). */
+export function camZoomFor(p: Project): (c: Clip) => ClipLook | null {
+  const z = p.settings.camZoom;
+  // only the zooms left on (the Edit timeline and the Export list turn them off)
+  const spans = pickedZooms(camZoomSpans(p), zoomPicks(p));
+  if (!z.camera || spans.length === 0) return () => null;
+  const rect = z.camera;
+  return (c) => {
+    const filter = camZoomFilter(rect, p.video.width, p.video.height, z.scale, spansInClip(spans, c, z.transitionS), z.transitionS);
+    return filter ? { before: [filter], after: [], impact: null } : null;
+  };
+}
+
+/**
+ * The ticked zooms. Projects from before zooms started unticked saved the ones
+ * turned off instead: everything else detected counts as ticked.
+ */
+export function zoomPicks(p: Project): [number, number][] {
+  if (p.camZoomOn) return p.camZoomOn;
+  if (p.camZoomOff) return camZoomSpans(p).filter((s) => !isZoomOffLegacy(s, p.camZoomOff));
+  return [];
+}
+
+/** One detected zoom: on or off, and where it plays in the exported video. */
+export interface CamZoomItem {
+  /** recording seconds */
+  span: [number, number];
+  on: boolean;
+  /** seconds into the exported video it starts growing; null: it isn't in the video (cut out) */
+  at: number | null;
+  /** how long it shows in the video */
+  dur: number;
+  round: number | null;
+}
+
+/**
+ * Every detected zoom with its time in the exported video, laid out the way
+ * renderProject lays the video out (cold open, intro, round cards, pieces).
+ */
+export function camZoomList(p: Project): CamZoomItem[] {
+  const spans = camZoomSpans(p);
+  if (spans.length === 0) return [];
+  const picks = zoomPicks(p);
+  const z = p.settings.camZoom;
+  const clips = forRender(p, clipsFor(p));
+  const b = p.settings.branding;
+  let t = teaserCuts(projectTeaser(p, false)).reduce((s, c) => s + (c.end - c.start) / (c.speed ?? 1), 0);
+  if (p.mode !== 'captions' && b.name.trim() && b.intro) t += bumperSeconds('intro');
+  const cards = p.settings.titleCards && !recordingOnly(p);
+  const seen = new Set<number>();
+  const found = new Map<number, { at: number; dur: number; round: number }>();
+  let prevDur = 0;
+  for (const c of clips) {
+    if (cards && !seen.has(c.round)) {
+      seen.add(c.round);
+      t += CARD_SECONDS;
+      prevDur = CARD_SECONDS;
+    }
+    const dur = (c.end - c.start) / (c.speed ?? 1);
+    const at = t - (c.blend ? Math.min(c.blend, prevDur / 2, dur / 2) : 0);
+    spans.forEach((s, i) => {
+      for (const [a, e] of spansInClip([s], c, z.transitionS)) {
+        const from = Math.max(0, a);
+        const to = Math.min(dur, e + z.transitionS);
+        if (to <= from) continue;
+        const prev = found.get(i);
+        if (prev) prev.dur += to - from;
+        else found.set(i, { at: at + from, dur: to - from, round: c.round });
+      }
+    });
+    t = at + dur;
+    prevDur = dur;
+  }
+  return spans.map((span, i) => {
+    const f = found.get(i);
+    return { span, on: isPicked(span, picks), at: f?.at ?? null, dur: f?.dur ?? 0, round: f?.round ?? null };
+  });
+}
+
+/** The long-form video's bitrate: YouTube's recommendation for the recording's size and frame rate; null = the recording's own. */
+export function longFormBitrate(p: Project): number | null {
+  return p.settings.exportBitrate === 'source' ? null : youtubeBitrate(p.video.width, p.video.height, p.video.fps);
+}
+
 /**
  * Renders the highlight video: the cold open, the intro, the clips (round
  * cards between them), the outro. `onlyOpening`: just the cold open and the
@@ -762,21 +895,24 @@ export async function renderProject(p: Project, onProgress?: (f: number) => void
   const titleFont = resolveFont(TITLE_FONT);
   const teaserTitle = (text: string, style: typeof TEASER_TAG, dur: number) => titleAss(text, style, dur, p.video, titleFont, fontMetrics(TITLE_FONT));
   const reelCaptionsOf = clipCaptions(p);
+  const camZoomLook = camZoomFor(p);
   const outPath = onlyOpening ? openingPath(p) : (p.outputPath ?? defaultOutputPath(p));
   const b = p.settings.branding;
   // a captions test is only for checking captions; everything else gets the channel's intro / outro
   const branded = p.mode !== 'captions' && !!b.name.trim();
-  const target = reelTarget(p.video, encodeArgs(p.video));
+  const bitRate = longFormBitrate(p);
+  const target = reelTarget(p.video, encodeArgs(p.video, bitRate));
   const bookend = (kind: BumperKind): Bookend => ({ dur: bumperSeconds(kind), file: (signal) => bumperFile(kind, b, target, BUMPER_CACHE, signal) });
   await renderReel(
     {
-      videoPath: p.videoPath, info: p.video, clips, cards, outPath,
+      videoPath: p.videoPath, info: p.video, clips, cards, outPath, bitRate,
       // its own folder: the full render may run at the same time
       workDir: join(DATA_DIR, 'work', onlyOpening ? `${p.id}-opening` : p.id),
       teaser,
       // the open's text over the time it plays (a slowed cut plays longer)
       captions: (c) => (c.teaser ? teaserText(c.teaser, p.settings.teaser.label, (c.end - c.start) / (c.speed ?? 1), teaserTitle, p.video) : reelCaptionsOf(c)),
-      look: (c, dur) => (c.teaser ? teaserLook(c.teaser, dur, impact) : null),
+      // the cold open's grade; elsewhere, the webcam zooming while a sentence is spoken
+      look: (c, dur) => (c.teaser ? teaserLook(c.teaser, dur, impact) : camZoomLook(c)),
       sourceOf: clipsMode(p) ? (c) => sourceAt(p, c.start) : undefined,
       intro: branded && b.intro ? bookend('intro') : undefined,
       outro: branded && b.outro && !onlyOpening ? bookend('outro') : undefined,

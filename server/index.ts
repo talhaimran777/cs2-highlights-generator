@@ -6,7 +6,7 @@ import { cancelJob, getJob, latestJob, startJob } from './jobs.ts';
 import {
   alignProject, analyzeSpeech, autoSync, cleanupProject, baseClipsFor, clipsFor, createProject, createRecordingTest, defaultOutputPath, editCaption, editsOf, getProject, hasPlayer, listProjects,
   BUMPER_CACHE, loadSettings, peaksFile, reelCaptions, renderProject, saveProject, saveSettings, setPlayer, syncAnchors, transcribeProject, type Project,
-  analyzeClips, buildClipMoments, clipsMode, clipsPeaks, createClipsProject, readsKillfeed, sourceAt,
+  analyzeClips, analyzeZoomSpeech, buildClipMoments, camZoomList, camZoomSpans, zoomPicks, clipsMode, longFormBitrate, needsZoomSpeech, clipsPeaks, createClipsProject, readsKillfeed, sourceAt,
   titlesPossible, writeTitles, writeShortTitles, projectTeaser, openingPath,
   shortBaseClips, shortKillsFor, createPieceShort, recordingOnly, createDirectShort, createShort, defaultShortPath, feedImagesDir, findShort, renderShort, shortClipsFor, shortFeedImages, shortKills, shortLoopOrder, shortRounds,
 } from './project.ts';
@@ -59,6 +59,12 @@ function view(p: Project) {
     ...p,
     clips,
     baseClips: baseClipsFor(p),
+    // when the webcam zooms (recording seconds), for the editor's preview and the Export step's count
+    camZoomSpans: camZoomSpans(p),
+    // each of them on or off, with its time in the exported video (the Export step's list)
+    camZoomList: camZoomList(p),
+    // the ticked ones (the Edit timeline's marks)
+    camZoomPicked: zoomPicks(p),
     edits: editsOf(p),
     reelDuration: totalDuration(clips),
     // the cold open's opening-only test render, its last run
@@ -68,8 +74,11 @@ function view(p: Project) {
     teaser: projectTeaser(p, true),
     defaultOutputPath: defaultOutputPath(p),
     hasPlayer: hasPlayer(p),
-    exportSettings: exportSettings(p.video),
+    exportSettings: exportSettings(p.video, longFormBitrate(p)),
     speechJob: latestJob(p.id, 'speech'),
+    // the webcam zoom's mic track, found on its own
+    zoomSpeechJob: latestJob(p.id, 'zoom-speech'),
+    zoomSpeechNeeded: needsZoomSpeech(p),
     transcriptJob: latestJob(p.id, 'transcribe'),
     cleanupJob: latestJob(p.id, 'cleanup'),
     alignJob: latestJob(p.id, 'align'),
@@ -212,6 +221,20 @@ app.get<{ Querystring: { path?: string } }>('/api/fs', async (req) => {
 
 app.get('/api/projects', async () => listProjects());
 
+/** Speech on the webcam zoom's mic track alone, in the background (the zoom waits for it). */
+function startZoomSpeechJob(id: string) {
+  return startJob('zoom-speech', id, async (progress, signal) => {
+    const working = load(id);
+    await analyzeZoomSpeech(working, progress, signal);
+    const p = load(id); // keep edits made meanwhile
+    // the mic track was changed again while this ran: this result is for the old one
+    if (p.settings.camZoom.micTrack !== working.settings.camZoom.micTrack) return 0;
+    p.zoomSpeech = working.zoomSpeech;
+    saveProject(p);
+    return p.zoomSpeech!.utterances.length;
+  });
+}
+
 /** Speech detection runs in the background; the planner uses it once it's there. */
 function startSpeechJob(id: string) {
   return startJob('speech', id, async (progress, signal) => {
@@ -233,6 +256,7 @@ app.post<{ Body: { videoPath: string; demoPath: string } }>('/api/projects', asy
 });
 
 app.post<{ Params: { id: string } }>('/api/projects/:id/speech', async (req) => startSpeechJob(load(req.params.id).id));
+app.post<{ Params: { id: string } }>('/api/projects/:id/zoom-speech', async (req) => startZoomSpeechJob(load(req.params.id).id));
 
 /** Waveform for the editor's timeline; computed once per recording. */
 function startPeaksJob(id: string) {
@@ -276,7 +300,8 @@ app.post<{ Body: { paths: string[]; playerName?: string; readKillfeed?: boolean 
   const read = req.body.readKillfeed !== false;
   if (read && req.body.playerName !== undefined) saveSettings({ ...loadSettings(), playerName: req.body.playerName.trim() });
   const p = createClipsProject(req.body.paths ?? [], read);
-  startSpeechJob(p.id);
+  // with several tracks, speech waits until the voice tracks are ticked
+  if (p.settings.voiceTracks === null) startSpeechJob(p.id);
   startPeaksJob(p.id);
   return view(p);
 });
@@ -338,10 +363,18 @@ app.patch<{
     outputPath?: string;
     /** clips mode: the clip numbers in the order they play; [] = as recorded */
     clipOrder?: number[];
+    /** the webcam zooms turned off (recording-second spans); replaces the list */
+    camZoomOn?: [number, number][];
   };
 }>('/api/projects/:id', async (req) => {
   const p = load(req.params.id);
-  const { steamId, settings, moments, outputPath, captions, removeCaptions, edits, clipOrder } = req.body;
+  const { steamId, settings, moments, outputPath, captions, removeCaptions, edits, clipOrder, camZoomOn } = req.body;
+  if (Array.isArray(camZoomOn)) {
+    const on = camZoomOn.filter((s) => Array.isArray(s) && s.length === 2 && s.every(Number.isFinite) && s[1] > s[0]);
+    // an empty list is kept: none ticked (missing would read an older project's turned-off list again)
+    p.camZoomOn = on.map(([a, b]) => [Number(a), Number(b)] as [number, number]);
+    delete p.camZoomOff;
+  }
   if (clipOrder) {
     const n = p.sources?.length ?? 0;
     const order = [...new Set(clipOrder.map(Number))].filter((r) => Number.isInteger(r) && r >= 1 && r <= n);
@@ -377,6 +410,8 @@ app.patch<{
   if (outputPath !== undefined) p.outputPath = outputPath || null;
   saveProject(p);
   if (redetectSpeech && p.settings.voiceTracks?.length !== 0) startSpeechJob(p.id);
+  // the zoom on with a mic track whose speech isn't found yet
+  if (needsZoomSpeech(p)) startZoomSpeechJob(p.id);
   return view(p);
 });
 

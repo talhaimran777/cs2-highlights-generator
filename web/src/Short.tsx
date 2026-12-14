@@ -477,7 +477,7 @@ export function ShortScreen({ id, sid }: { id: string; sid: string }) {
 
 /** A framed region on the recording: drag to move, drag the corner to resize (at the band's aspect). */
 /** A crop on the source. `aspect` (width / height, pixels) is kept when resizing; null: any shape (the corner sets width and height). */
-function CropBox({ label, kind, rect, aspect, video, onChange }: { label: string; kind: string; rect: Rect; aspect: number | null; video: Video; onChange: (r: Rect) => void }) {
+export function CropBox({ label, kind, rect, aspect, video, onChange }: { label: string; kind: string; rect: Rect; aspect: number | null; video: Video; onChange: (r: Rect) => void }) {
   const drag = useRef<{ resize: boolean; x0: number; y0: number; r0: Rect; w: number; h: number } | null>(null);
   const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;

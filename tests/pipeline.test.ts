@@ -427,6 +427,15 @@ describe('sync', () => {
     expect(m.roundOffsets[4]).toBeCloseTo(60, 1);
   });
 
+  it("doesn't jump when the next round still fits the old offset", () => {
+    // round 2's entries were mostly missed and two of its anchors line up with
+    // gameplay noise ~860 s later; round 3 is clearly still at the old offset
+    const anchors = [100, 110, 200, 210, 225, 300, 310, 320].map((sec, i) => ({ tick: s(sec), round: i < 2 ? 1 : i < 5 ? 2 : 3 }));
+    const det = [100, 110, 200, 300, 310, 320].map((t) => t - 6).concat([210 + 854, 225 + 854]);
+    const m = fitSync(anchors, det, TR, [1, 2, 3]);
+    for (const r of [1, 2, 3]) expect(m.roundOffsets[r]).toBeCloseTo(-6, 1);
+  });
+
   it('manual sync from one known point', () => {
     const m = manualSync(s(100), 160, TR);
     expect(videoTime(m, s(130), 4)).toBe(190);

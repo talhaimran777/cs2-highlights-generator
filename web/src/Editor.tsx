@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, fmtTime, locator, type Clip, type Edits, type Locate, type Moment, type ProjectView } from './api.ts';
+import { api, fmtTime, locator, type Clip, type Edits, type Locate, type Moment, type ProjectView, type Rect } from './api.ts';
 import { applyEdits, combineEdits, orderClips, subtractRange } from '../../server/edit/edits.ts';
+import { isPicked, pickedZooms, togglePick, zoomAt, zoomBox } from '../../server/edit/camzoom.ts';
 import { buildSegments, parseFps, PlayerControls, ReelStage, segIndexAt, useReelPlayer, type ReelPlayer, type Segment } from './reel.tsx';
 
 type Update = (fn: () => Promise<ProjectView>) => Promise<void>;
@@ -23,6 +24,20 @@ const isTyping = (e: KeyboardEvent) =>
  * cut it like Premiere or CapCut. Nothing is rendered until Export.
  */
 export function Editor({ p, update, onNext, nextLabel }: { p: ProjectView; update: Update; onNext: () => void; nextLabel: string }) {
+  // the webcam zoom, previewed while it's on and the webcam is marked
+  const zoom = p.settings.camZoom?.enabled ? p.settings.camZoom : null;
+  // zooms clicked off on the timeline: shown at once, saved to the project
+  const [zoomPicked, setZoomPicked] = useState(p.camZoomPicked ?? []);
+  useEffect(() => setZoomPicked(p.camZoomPicked ?? []), [JSON.stringify(p.camZoomPicked)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggleZoom = useCallback(
+    (span: [number, number]) => {
+      const next = togglePick(span, zoomPicked);
+      setZoomPicked(next);
+      void update(() => api.patch(p.id, { camZoomOn: next }));
+    },
+    [p.id, update, zoomPicked],
+  );
+  const zoomsOnNow = useMemo(() => pickedZooms(p.camZoomSpans, zoomPicked), [p.camZoomSpans, zoomPicked]);
   const onSave = useCallback((e: Edits) => void update(() => api.patch(p.id, { edits: e })), [p.id, update]);
   // right-click a piece: a short of just that piece, in a new tab (the one already made of it, if there is one)
   const pieceMenu = (seg: Segment, flush: () => void): PieceMenuItem[] => {
@@ -74,11 +89,55 @@ export function Editor({ p, update, onNext, nextLabel }: { p: ProjectView; updat
           {nextLabel} →
         </button>
       )}
-      stage={(player, badge) => <ReelStage player={player}>{badge}</ReelStage>}
+      stage={(player, badge) => (
+        <ReelStage player={player}>
+          {zoom?.camera && <CamZoomPreview player={player} spans={zoomsOnNow} camera={zoom.camera} scale={zoom.scale} transitionS={zoom.transitionS} />}
+          {badge}
+        </ReelStage>
+      )}
       pieceMenu={pieceMenu}
       order={p.clipOrder}
+      zoomMarks={p.camZoomSpans}
+      zoomPicked={zoomPicked}
+      onToggleZoom={toggleZoom}
     />
   );
+}
+
+/**
+ * The webcam zoom as the export will have it: while a zooming sentence plays,
+ * the webcam cut out of the playing video and drawn bigger from its corner,
+ * eased in and out the same way (zoomAt).
+ */
+function CamZoomPreview({ player, spans, camera, scale, transitionS }: { player: ReelPlayer; spans: [number, number][]; camera: Rect; scale: number; transitionS: number }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      const c = canvas.current;
+      const v = (player.active.current === 0 ? player.vidA : player.vidB).current;
+      if (!c || !v) return;
+      const dpr = devicePixelRatio || 1;
+      const w = Math.round(c.clientWidth * dpr);
+      const h = Math.round(c.clientHeight * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      const g = c.getContext('2d')!;
+      g.clearRect(0, 0, w, h);
+      const e = zoomAt(spans, player.recNow(), transitionS);
+      if (e <= 0 || !v.videoWidth) return;
+      const box = zoomBox(camera, w, h, scale, e);
+      const vw = v.videoWidth;
+      const vh = v.videoHeight;
+      g.drawImage(v, camera.x * vw, camera.y * vh, camera.w * vw, camera.h * vh, box.x, box.y, box.w, box.h);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [player, spans, camera, scale, transitionS]);
+  return <canvas ref={canvas} className="cam-zoom-live" />;
 }
 
 export interface TimelineEditorProps {
@@ -105,6 +164,12 @@ export interface TimelineEditorProps {
   pieceMenu?: (segment: Segment, flush: () => void) => PieceMenuItem[];
   /** clips mode: the clip numbers in the order they play (see orderClips) */
   order?: number[];
+  /** where the webcam zooms (recording seconds), marked under the pieces */
+  zoomMarks?: [number, number][];
+  /** the zooms ticked to play (see isPicked); the rest are drawn as outlines */
+  zoomPicked?: [number, number][];
+  /** clicking a zoom mark ticks it or unticks it */
+  onToggleZoom?: (span: [number, number]) => void;
 }
 
 export interface PieceMenuItem {
@@ -115,7 +180,7 @@ export interface PieceMenuItem {
 }
 
 /** The timeline editor, for any set of pieces (the reel, or a short). */
-export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, moments, locate, title, what, empty, actions, stage, pieceMenu, order }: TimelineEditorProps) {
+export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, moments, locate, title, what, empty, actions, stage, pieceMenu, order, zoomMarks, zoomPicked, onToggleZoom }: TimelineEditorProps) {
   // --- edits + undo -------------------------------------------------------
   const [edits, setEdits] = useState<Edits>(initialEdits);
   const [history, setHistory] = useState<{ past: Edits[]; future: Edits[] }>({ past: [], future: [] });
@@ -631,6 +696,34 @@ export function TimelineEditor({ id, baseClips, initialEdits, onSave, video, mom
               );
             })}
             <canvas ref={canvas} className="tl-wave" style={{ left: scrollLeft, width: viewW, height: TRACK_H }} />
+            {zoomMarks && zoomMarks.length > 0 && (
+              <div className="tl-zoom">
+                {segments.flatMap((s) =>
+                  zoomMarks
+                    .filter(([a, b]) => a < s.recEnd && b > s.recStart)
+                    .map((span) => {
+                      const [a, b] = span;
+                      const from = s.reelStart + Math.max(a, s.recStart) - s.recStart;
+                      const to = s.reelStart + Math.min(b, s.recEnd) - s.recStart;
+                      const off = !isPicked(span, zoomPicked);
+                      return (
+                        <i
+                          key={`${s.recStart}-${a}`}
+                          className={`${off ? 'off' : ''} ${onToggleZoom ? 'toggle' : ''}`}
+                          style={{ left: from * zoom, width: Math.max(4, (to - from) * zoom) }}
+                          title={`Webcam zoom · ${fmtTime(from)} · ${(b - a).toFixed(1)} s${off ? ' · not used' : ''}${onToggleZoom ? (off ? '\nClick to zoom here' : '\nClick to not zoom here') : ''}`}
+                          onPointerDown={(e) => onToggleZoom && e.stopPropagation()}
+                          onClick={(e) => {
+                            if (!onToggleZoom) return;
+                            e.stopPropagation();
+                            onToggleZoom(span);
+                          }}
+                        />
+                      );
+                    }),
+                )}
+              </div>
+            )}
           </div>
           <div className="tl-playhead" style={{ left: time * zoom }} />
         </div>

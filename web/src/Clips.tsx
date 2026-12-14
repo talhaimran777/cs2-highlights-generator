@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, fmtTime, waitJob, type FsEntry, type Job, type Moment, type ProjectView, type Source } from './api.ts';
 import { Progress } from './ui.tsx';
 import { CreateShortButton } from './Short.tsx';
+import { VoiceTrackPicker } from './VoiceTracks.tsx';
 
 // Clips mode: OBS replay-buffer clips, no demo. Pick a folder, let the app
 // read each clip's kill feed and round timer, keep the last round's kills.
@@ -220,6 +221,16 @@ export function AnalyzeStep({ p, setP, update, onNext }: { p: ProjectView; setP:
   const running = job?.status === 'running';
   return (
     <>
+      {p.video.audio.length > 1 && (
+        <section className="card">
+          <h2>Your mic track</h2>
+          <p className="muted">
+            Tick the track with your voice (and Discord too, if your teammates' talking should never be cut either). Cuts then wait for those sentences to
+            finish, and speech is only looked for on those tracks. Press Listen to hear each track on its own.
+          </p>
+          <VoiceTrackPicker p={p} setting={(patch) => update(() => api.patch(p.id, { settings: patch }))} update={update} />
+        </section>
+      )}
       <section className="card">
         <h2>Read the clips</h2>
         <p className="muted">
